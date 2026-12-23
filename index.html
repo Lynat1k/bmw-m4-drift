@@ -1,0 +1,582 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%23232c36'/><path d='M8 23 L14 9 L18 9 L24 23' stroke='%23e8ecf0' stroke-width='2.5' fill='none'/><line x1='16' y1='11' x2='16' y2='22' stroke='%23ff9e42' stroke-width='2' stroke-dasharray='3 3'/></svg>" />
+    <title>ТУМАН · Дневное ралли и спринт</title>
+    <style>
+      :root {
+        --bg-panel: rgba(15, 20, 27, 0.72);
+        --bg-panel-solid: rgba(16, 21, 28, 0.92);
+        --border: rgba(255, 255, 255, 0.14);
+        --text: #eef3f7;
+        --muted: #9eb0c2;
+        --accent: #ff9c42;
+        --danger: #ff5454;
+        --ok: #5be09c;
+      }
+      * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; -webkit-user-select: none; }
+      html, body, #app {
+        width: 100%; height: 100%; overflow: hidden;
+        background: #b7c2cd;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+        color: var(--text);
+      }
+      canvas.webgl { display: block; width: 100%; height: 100%; }
+      #vignette {
+        position: fixed; inset: 0; pointer-events: none; z-index: 5;
+        background: radial-gradient(ellipse at 50% 44%, rgba(0,0,0,0) 52%, rgba(8,12,18,0.46) 100%);
+      }
+
+      /* === HUD ВО ВРЕМЯ ЗАЕЗДА === */
+      #hud {
+        position: fixed; inset: 0; pointer-events: none; z-index: 10;
+        transition: opacity 0.2s ease;
+      }
+      #hud.hidden { opacity: 0; }
+
+      .top-bar {
+        position: absolute; top: 14px; left: 16px; right: 16px;
+        display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
+      }
+      .progress-block {
+        min-width: 240px; max-width: 340px; flex: 1;
+        background: var(--bg-panel); backdrop-filter: blur(10px);
+        border: 1px solid var(--border); border-radius: 12px; padding: 9px 12px;
+      }
+      .progress-row {
+        display: flex; justify-content: space-between; align-items: baseline;
+        font-variant-numeric: tabular-nums; font-size: 13px; margin-bottom: 6px;
+      }
+      .progress-dist { font-weight: 600; color: #fff; }
+      .progress-dist span { color: var(--muted); font-weight: 400; font-size: 12px; }
+      .progress-time { font-weight: 600; color: #dbe7f2; letter-spacing: 0.4px; }
+      .progress-track {
+        height: 4px; background: rgba(255,255,255,0.16); border-radius: 4px; overflow: hidden;
+      }
+      .progress-fill {
+        height: 100%; width: 0%; background: linear-gradient(90deg, #ff7043, #ffba52);
+        transition: width 0.08s linear;
+      }
+
+      .top-actions {
+        display: flex; gap: 7px; pointer-events: auto;
+      }
+      .icon-btn {
+        width: 38px; height: 38px; border-radius: 10px;
+        background: var(--bg-panel); backdrop-filter: blur(10px);
+        border: 1px solid var(--border); color: var(--text);
+        display: grid; place-items: center; cursor: pointer;
+        font-size: 15px; transition: background 0.15s, border-color 0.15s, transform 0.1s;
+      }
+      .icon-btn:hover { background: rgba(30, 40, 52, 0.88); border-color: rgba(255,255,255,0.34); }
+      .icon-btn:active { transform: scale(0.95); }
+      .icon-btn.recording { border-color: var(--danger); color: var(--danger); animation: pulse 1.1s infinite; }
+      .icon-btn.active { border-color: var(--accent); color: var(--accent); }
+      @keyframes pulse { 0%,100% { box-shadow: 0 0 0 0 rgba(255,84,84,0.45); } 50% { box-shadow: 0 0 0 6px rgba(255,84,84,0); } }
+
+      /* === ШТУРМАН И МИНИ-КАРТА ПОВОРОТА === */
+      .pacenote-box {
+        position: absolute; top: 68px; left: 50%; transform: translateX(-50%);
+        display: flex; align-items: center; gap: 14px;
+        background: var(--bg-panel); backdrop-filter: blur(10px);
+        border: 1px solid var(--border); border-radius: 14px;
+        padding: 8px 16px 8px 12px;
+      }
+      #minimapCanvas { width: 64px; height: 74px; display: block; }
+      .pace-info { display: flex; flex-direction: column; min-width: 112px; }
+      .pace-top { display: flex; align-items: center; gap: 8px; }
+      .pace-arrow { font-size: 24px; font-weight: 700; line-height: 1; color: #fff; }
+      .pace-arrow.sharp { color: var(--accent); }
+      .pace-arrow.hairpin { color: var(--danger); }
+      .pace-dist { font-size: 19px; font-weight: 700; font-variant-numeric: tabular-nums; }
+      .pace-rec { font-size: 12px; color: var(--muted); margin-top: 2px; font-variant-numeric: tabular-nums; }
+      .pace-label { font-size: 11px; color: #c7d6e6; margin-top: 1px; letter-spacing: 0.2px; }
+
+      /* === НИЖНИЙ СПИДОМЕТР + ПЕРЕДАЧА + ИНДИКАТОРЫ === */
+      .bottom-left {
+        position: absolute; bottom: 16px; left: 18px;
+        display: flex; align-items: center; gap: 12px;
+        background: var(--bg-panel); backdrop-filter: blur(10px);
+        border: 1px solid var(--border); border-radius: 14px; padding: 10px 16px;
+      }
+      .gear-badge {
+        width: 38px; height: 38px; border-radius: 50%;
+        border: 2px solid var(--accent); display: grid; place-items: center;
+        font-size: 18px; font-weight: 700; color: #fff;
+      }
+      .speed-readout { display: flex; align-items: baseline; gap: 5px; font-variant-numeric: tabular-nums; }
+      .speed-num { font-size: 36px; font-weight: 700; line-height: 1; letter-spacing: -1px; }
+      .speed-unit { font-size: 12px; color: var(--muted); }
+      .drift-pill {
+        margin-left: 6px; padding: 3px 8px; border-radius: 99px; font-size: 11px; font-weight: 600;
+        background: rgba(255, 156, 66, 0.22); border: 1px solid rgba(255, 156, 66, 0.5);
+        color: #ffbe7d; opacity: 0; transition: opacity 0.15s;
+      }
+      .drift-pill.show { opacity: 1; }
+
+      .bottom-right {
+        position: absolute; bottom: 16px; right: 18px;
+        display: flex; flex-direction: column; align-items: flex-end; gap: 6px;
+      }
+      .status-pills { display: flex; gap: 6px; }
+      .pill {
+        background: var(--bg-panel); backdrop-filter: blur(8px);
+        border: 1px solid var(--border); border-radius: 8px;
+        padding: 4px 8px; font-size: 11px; color: var(--muted);
+      }
+      .pill.on { color: #fff; border-color: rgba(255, 156, 66, 0.55); }
+      .keys-hint {
+        font-size: 11px; color: rgba(235, 242, 248, 0.72);
+        text-shadow: 0 1px 4px rgba(0,0,0,0.65);
+      }
+
+      /* === ТАЧ-УПРАВЛЕНИЕ ДЛЯ МОБИЛЬНЫХ === */
+      #touchControls {
+        position: fixed; inset: 0; pointer-events: none; z-index: 12; display: none;
+      }
+      @media (pointer: coarse) {
+        #touchControls { display: block; }
+        .keys-hint { display: none; }
+      }
+      .touch-pad {
+        position: absolute; bottom: 76px; display: flex; gap: 10px; pointer-events: auto;
+      }
+      .touch-pad.left { left: 16px; }
+      .touch-pad.right { right: 16px; }
+      .touch-btn {
+        width: 62px; height: 62px; border-radius: 16px;
+        background: rgba(15, 20, 27, 0.55); border: 1px solid rgba(255,255,255,0.22);
+        color: #fff; font-size: 20px; font-weight: 700; display: grid; place-items: center;
+      }
+      .touch-btn:active { background: rgba(255, 156, 66, 0.45); }
+
+      /* === ОВЕРЛЕИ: ЛОББИ / ПАУЗА / ФИНИШ / НАСТРОЙКИ / МАГНИТОЛА === */
+      .overlay {
+        position: fixed; inset: 0; z-index: 20;
+        display: flex; align-items: center; justify-content: center;
+        background: rgba(14, 20, 28, 0.48); backdrop-filter: blur(8px);
+        padding: 18px;
+      }
+      .overlay.hidden { display: none; }
+      .card {
+        width: 100%; max-width: 480px;
+        background: var(--bg-panel-solid); border: 1px solid rgba(255,255,255,0.16);
+        border-radius: 18px; padding: 24px; box-shadow: 0 24px 60px rgba(0,0,0,0.45);
+      }
+      .card-wide { max-width: 560px; }
+      .badge-top {
+        display: inline-flex; align-items: center; gap: 6px;
+        font-size: 11px; letter-spacing: 1px; text-transform: uppercase;
+        color: var(--accent); margin-bottom: 8px; font-weight: 600;
+      }
+      .card h1 { font-size: 26px; font-weight: 700; margin-bottom: 6px; letter-spacing: -0.4px; }
+      .card p.lead { font-size: 13px; color: var(--muted); line-height: 1.5; margin-bottom: 18px; }
+
+      .mode-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 16px; }
+      .mode-btn {
+        text-align: left; padding: 14px; border-radius: 13px; cursor: pointer;
+        background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.14);
+        color: var(--text); transition: all 0.15s;
+      }
+      .mode-btn:hover { background: rgba(255,255,255,0.12); border-color: rgba(255,255,255,0.3); }
+      .mode-btn.selected {
+        background: rgba(255, 156, 66, 0.16); border-color: var(--accent);
+      }
+      .mode-btn .m-title { font-size: 15px; font-weight: 700; margin-bottom: 4px; }
+      .mode-btn .m-desc { font-size: 11px; color: var(--muted); line-height: 1.35; }
+
+      .primary-btn {
+        width: 100%; padding: 13px 18px; border-radius: 12px; border: none; cursor: pointer;
+        background: linear-gradient(135deg, #ff993b, #ff6c36); color: #12151a;
+        font-size: 15px; font-weight: 700; letter-spacing: 0.2px;
+        transition: filter 0.15s, transform 0.1s;
+      }
+      .primary-btn:hover { filter: brightness(1.08); }
+      .primary-btn:active { transform: scale(0.99); }
+
+      .secondary-row { display: flex; gap: 8px; margin-top: 10px; }
+      .sec-btn {
+        flex: 1; padding: 10px 12px; border-radius: 10px; cursor: pointer;
+        background: rgba(255,255,255,0.08); border: 1px solid var(--border);
+        color: var(--text); font-size: 13px; font-weight: 600;
+      }
+      .sec-btn:hover { background: rgba(255,255,255,0.14); }
+
+      .records-box {
+        margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--border);
+      }
+      .records-box h3 { font-size: 12px; text-transform: uppercase; letter-spacing: 0.8px; color: var(--muted); margin-bottom: 8px; }
+      .rec-list { display: flex; flex-direction: column; gap: 5px; font-size: 12px; font-variant-numeric: tabular-nums; }
+      .rec-item { display: flex; justify-content: space-between; color: #d5e0ec; }
+      .rec-empty { color: var(--muted); font-size: 12px; }
+
+      /* === МОДАЛКИ НАСТРОЕК И МАГНИТОЛЫ === */
+      .modal-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; }
+      .modal-head h2 { font-size: 18px; font-weight: 700; }
+      .close-x {
+        width: 32px; height: 32px; border-radius: 8px; border: 1px solid var(--border);
+        background: rgba(255,255,255,0.06); color: #fff; cursor: pointer; font-size: 16px;
+      }
+      .setting-group { margin-bottom: 14px; padding-bottom: 12px; border-bottom: 1px solid rgba(255,255,255,0.09); }
+      .setting-group:last-child { border-bottom: none; margin-bottom: 0; padding-bottom: 0; }
+      .setting-group h4 { font-size: 11px; text-transform: uppercase; letter-spacing: 0.8px; color: var(--accent); margin-bottom: 8px; }
+      .s-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 7px 0; font-size: 13px; }
+      .s-row label { color: #d5e1ee; }
+      .s-row input[type="range"] { width: 170px; accent-color: var(--accent); }
+      .s-val { width: 52px; text-align: right; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+      .tod-presets { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 4px; }
+      .tod-btn {
+        flex: 1; min-width: 82px; padding: 6px 8px; border-radius: 8px; cursor: pointer;
+        background: rgba(255,255,255,0.07); border: 1px solid var(--border);
+        color: #d5e1ee; font-size: 11px; font-weight: 600; transition: all 0.15s;
+      }
+      .tod-btn:hover { background: rgba(255,255,255,0.15); color: #fff; }
+      .tod-btn.active { background: rgba(255, 156, 66, 0.22); border-color: var(--accent); color: #fff; }
+
+      /* Магнитола Pioneer-стиль */
+      .stereo-face {
+        background: linear-gradient(180deg, #171c22, #0d1014);
+        border: 1px solid rgba(255,255,255,0.18); border-radius: 12px; padding: 14px;
+      }
+      .stereo-lcd {
+        background: #0a141c; border: 1px solid #1d394c; border-radius: 8px;
+        padding: 10px 12px; margin-bottom: 12px; font-family: "Consolas", monospace;
+        color: #7ee3ff; text-shadow: 0 0 8px rgba(126, 227, 255, 0.45);
+      }
+      .stereo-track { font-size: 13px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .stereo-meta { font-size: 11px; color: #54a8c7; margin-top: 4px; display: flex; justify-content: space-between; }
+      .stereo-controls { display: flex; gap: 8px; margin-bottom: 10px; }
+      .drop-zone {
+        border: 1px dashed rgba(126, 227, 255, 0.4); border-radius: 10px;
+        padding: 12px; text-align: center; font-size: 12px; color: var(--muted);
+        cursor: pointer; transition: background 0.15s;
+      }
+      .drop-zone:hover { background: rgba(126, 227, 255, 0.08); color: #fff; }
+      .finish-stat {
+        display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 14px 0 18px;
+      }
+      .stat-tile {
+        background: rgba(255,255,255,0.06); border: 1px solid var(--border);
+        border-radius: 12px; padding: 12px; text-align: center;
+      }
+      .stat-tile .sv { font-size: 24px; font-weight: 700; color: #fff; font-variant-numeric: tabular-nums; }
+      .stat-tile .sl { font-size: 11px; color: var(--muted); margin-top: 3px; }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <div id="vignette"></div>
+
+    <!-- HUD ВО ВРЕМЯ ЗАЕЗДА -->
+    <div id="hud">
+      <div class="top-bar">
+        <div class="progress-block">
+          <div class="progress-row">
+            <div class="progress-dist" id="hudDist">0 <span>/ 2500 м</span></div>
+            <div class="progress-time" id="hudTime">0:00.00</div>
+          </div>
+          <div class="progress-track"><div class="progress-fill" id="hudProgressFill"></div></div>
+        </div>
+        <div class="top-actions">
+          <button class="icon-btn" id="btnCam" title="Сменить камеру (C): Салон / 3-е лицо">🎥</button>
+          <button class="icon-btn" id="btnRec" title="Записать видео заезда (V)">●</button>
+          <button class="icon-btn" id="btnStereo" title="Магнитола (O)">♫</button>
+          <button class="icon-btn" id="btnMute" title="Звук (M)">🔊</button>
+          <button class="icon-btn" id="btnSettings" title="Посадка, туман и звук">⚙</button>
+          <button class="icon-btn" id="btnFullscreen" title="Полный экран (F)">⛶</button>
+          <button class="icon-btn" id="btnPause" title="Пауза (Esc / P)">⏸</button>
+        </div>
+      </div>
+
+      <div class="pacenote-box">
+        <canvas id="minimapCanvas" width="128" height="148"></canvas>
+        <div class="pace-info">
+          <div class="pace-top">
+            <div class="pace-arrow" id="paceArrow">↑</div>
+            <div class="pace-dist" id="paceDist">120 м</div>
+          </div>
+          <div class="pace-rec" id="paceRec">≈ 110 км/ч</div>
+          <div class="pace-label" id="paceLabel">Прямик</div>
+        </div>
+      </div>
+
+      <div class="bottom-left">
+        <div class="gear-badge" id="hudGear">1</div>
+        <div class="speed-readout">
+          <div class="speed-num" id="hudSpeed">0</div>
+          <div class="speed-unit">км/ч</div>
+        </div>
+        <div class="drift-pill" id="driftPill">ЗАНОС</div>
+      </div>
+
+      <div class="bottom-right">
+        <div class="status-pills">
+          <div class="pill on" id="pillSeason" style="cursor:pointer; pointer-events:auto;" title="Сменить трассу: Осень / Зима">🍁 Осень</div>
+          <div class="pill on" id="pillTime" style="cursor:pointer; pointer-events:auto;" title="Сменить время суток (T)">T: Рассвет 06:30</div>
+          <div class="pill on" id="pillBlizzard" style="cursor:pointer; pointer-events:auto;" title="Сменить силу ветра / пурги (B)">B: Ветер</div>
+          <div class="pill on" id="pillCam">C: Салон</div>
+          <div class="pill" id="pillLights">L: Фары выкл</div>
+          <div class="pill on" id="pillWipers">E: Дворники</div>
+          <div class="pill" id="pillFps">60 FPS</div>
+        </div>
+        <div class="keys-hint">WASD / Стрелки · Пробел — ручник · C — камера · T — время · B — пурга · E — дворники · L — фары · O — музыка · R — рестарт</div>
+      </div>
+    </div>
+
+    <!-- ТАЧ-УПРАВЛЕНИЕ -->
+    <div id="touchControls">
+      <div class="touch-pad left">
+        <button class="touch-btn" id="tLeft">◀</button>
+        <button class="touch-btn" id="tRight">▶</button>
+      </div>
+      <div class="touch-pad right">
+        <button class="touch-btn" id="tBrake">B</button>
+        <button class="touch-btn" id="tHandbrake">HB</button>
+        <button class="touch-btn" id="tGas">▲</button>
+      </div>
+    </div>
+
+    <!-- ЛОББИ / ВЫБОР РЕЖИМА -->
+    <div class="overlay" id="lobbyOverlay">
+      <div class="card">
+        <div class="badge-top" id="lobbyBadge">+7°C · BMW M4 Competition (RWD) · Дождливая осень</div>
+        <h1>ТУМАН · Ралли и спринт</h1>
+        <p class="lead" id="lobbyLead">
+          Заднеприводная BMW M4 Competition на мокрой осенней трассе в тумане и под дождём среди оранжево-красного леса и вихрей кленовых листьев. Переключайте камеру клавишей <b>C</b> (Салон / 3-е лицо).
+        </p>
+        <div class="mode-grid" id="seasonGrid" style="margin-bottom:10px;">
+          <button class="mode-btn season-btn selected" data-season="autumn">
+            <div class="m-title">🍁 Дождливая осень</div>
+            <div class="m-desc">Мокрый асфальт с лужами, дождь, багряный лес и вихри кленовых листьев.</div>
+          </button>
+          <button class="mode-btn season-btn" data-season="winter">
+            <div class="m-title">❄️ Зимний лес</div>
+            <div class="m-desc">Заснеженный зимник, глубокие сугробы, метель и позёмка в тумане.</div>
+          </button>
+        </div>
+        <div class="mode-grid">
+          <button class="mode-btn selected" data-mode="sprint">
+            <div class="m-title">Спринт · 2500 м</div>
+            <div class="m-desc">Фиксированный спецучасток на лучшее время с финишной аркой.</div>
+          </button>
+          <button class="mode-btn" data-mode="rally">
+            <div class="m-title">Бесконечное ралли</div>
+            <div class="m-desc">Процедурная бесконечная трасса по сиду, едьте сколько хотите.</div>
+          </button>
+        </div>
+        <button class="primary-btn" id="btnStartDrive">Поехали</button>
+        <div class="secondary-row">
+          <button class="sec-btn" id="btnLobbySettings">Посадка и туман</button>
+          <button class="sec-btn" id="btnLobbyStereo">Магнитола (MP3)</button>
+        </div>
+        <div class="records-box">
+          <h3>Лучшие заезды (Спринт 2500 м)</h3>
+          <div class="rec-list" id="recordsList"><div class="rec-empty">Пока нет финишей</div></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ПАУЗА -->
+    <div class="overlay hidden" id="pauseOverlay">
+      <div class="card">
+        <div class="badge-top">Пауза</div>
+        <h1>Заезд приостановлен</h1>
+        <p class="lead">Можно настроить посадку, плотность тумана, звук или переключить режим.</p>
+        <button class="primary-btn" id="btnResume">Продолжить</button>
+        <div class="secondary-row">
+          <button class="sec-btn" id="btnRestart">Рестарт (R)</button>
+          <button class="sec-btn" id="btnPauseSettings">Настройки</button>
+          <button class="sec-btn" id="btnToLobby">В меню</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ФИНИШ СПРИНТА -->
+    <div class="overlay hidden" id="finishOverlay">
+      <div class="card">
+        <div class="badge-top" style="color: var(--ok);">Финиш · Спринт 2500 м</div>
+        <h1 id="finishTitle">Отличный заезд!</h1>
+        <div class="finish-stat">
+          <div class="stat-tile"><div class="sv" id="finTime">0:00.00</div><div class="sl">Время спецучастка</div></div>
+          <div class="stat-tile"><div class="sv" id="finAvg">0 км/ч</div><div class="sl">Средняя скорость</div></div>
+        </div>
+        <button class="primary-btn" id="btnFinishRetry">Ещё раз</button>
+        <div class="secondary-row">
+          <button class="sec-btn" id="btnFinishRally">В бесконечное ралли</button>
+          <button class="sec-btn" id="btnFinishLobby">В меню</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- НАСТРОЙКИ: ПОСАДКА, ТУМАН, ЗВУК -->
+    <div class="overlay hidden" id="settingsOverlay">
+      <div class="card card-wide">
+        <div class="modal-head">
+          <h2>Посадка, туман и звук</h2>
+          <button class="close-x" id="btnCloseSettings">✕</button>
+        </div>
+        <div class="setting-group">
+          <h4>Трасса, погода, время суток и графика</h4>
+          <div class="tod-presets" id="seasonPresets" style="margin-bottom:10px;">
+            <button type="button" class="tod-btn active" data-season="autumn">🍁 Дождливая осень</button>
+            <button type="button" class="tod-btn" data-season="winter">❄️ Зимний лес</button>
+          </div>
+          <div class="s-row">
+            <label for="setTime">Время суток (T)</label>
+            <input id="setTime" type="range" min="0" max="24" step="0.25" value="6.5" />
+            <span class="s-val" id="valTime" style="width:94px;">06:30 Рассвет</span>
+          </div>
+          <div class="tod-presets" id="todPresets">
+            <button type="button" class="tod-btn active" data-hour="6.5">🌅 Рассвет</button>
+            <button type="button" class="tod-btn" data-hour="13">☀ День</button>
+            <button type="button" class="tod-btn" data-hour="16.8">🌇 Закат</button>
+            <button type="button" class="tod-btn" data-hour="18.8">🌆 Сумерки</button>
+            <button type="button" class="tod-btn" data-hour="23">🌙 Ночь</button>
+          </div>
+          <div class="s-row">
+            <label for="setFog">Плотность тумана</label>
+            <input id="setFog" type="range" min="0.005" max="0.026" step="0.001" value="0.011" />
+            <span class="s-val" id="valFog">0.011</span>
+          </div>
+          <div class="s-row">
+            <label for="setSnow" id="lblPrecip">Ливень и дождь</label>
+            <input id="setSnow" type="range" min="0" max="1" step="0.05" value="0.75" />
+            <span class="s-val" id="valSnow">75%</span>
+          </div>
+          <div class="s-row">
+            <label for="setBlizzard" id="lblWind">Ветер и листопад</label>
+            <input id="setBlizzard" type="range" min="0" max="1" step="0.05" value="0.55" />
+            <span class="s-val" id="valBlizzard">55%</span>
+          </div>
+          <div class="s-row">
+            <label>Разрешение рендера</label>
+            <span class="s-val" id="valResInfo" style="width:108px; color:#5be09c;">3440×1440</span>
+          </div>
+          <div class="tod-presets" id="resPresets">
+            <button type="button" class="tod-btn" data-res="native">Полное (экран)</button>
+            <button type="button" class="tod-btn active" data-res="uwqhd">3440×1440</button>
+            <button type="button" class="tod-btn" data-res="wfhd">2560×1080</button>
+            <button type="button" class="tod-btn" data-res="fhd">1920×1080</button>
+          </div>
+          <div class="s-row">
+            <label for="setScale">Масштаб рендера</label>
+            <input id="setScale" type="range" min="0.5" max="1.5" step="0.05" value="1.0" />
+            <span class="s-val" id="valScale">100%</span>
+          </div>
+          <div class="s-row">
+            <label>Сглаживание (AA)</label>
+            <span class="s-val" id="valAA" style="width:116px; color:#5be09c;">MSAA 4x + SMAA</span>
+          </div>
+          <div class="tod-presets" id="aaPresets" style="display:grid; grid-template-columns: repeat(3, 1fr); gap:6px;">
+            <button type="button" class="tod-btn" style="min-width:0;" data-aa="off">Выкл</button>
+            <button type="button" class="tod-btn" style="min-width:0;" data-aa="fxaa">FXAA</button>
+            <button type="button" class="tod-btn" style="min-width:0;" data-aa="smaa">SMAA</button>
+            <button type="button" class="tod-btn" style="min-width:0;" data-aa="msaa4">MSAA 4x</button>
+            <button type="button" class="tod-btn active" style="min-width:0;" data-aa="msaa4_smaa">MSAA 4x + SMAA</button>
+            <button type="button" class="tod-btn" style="min-width:0;" data-aa="msaa8_smaa">Ультра 8x + SMAA</button>
+          </div>
+        </div>
+        <div class="setting-group">
+          <h4>Номерной знак сзади</h4>
+          <div class="s-row" style="gap:10px;">
+            <label for="setPlateText">Имя на номере (до 10 букв)</label>
+            <input
+              id="setPlateText"
+              type="text"
+              maxlength="10"
+              value="BMW M4"
+              placeholder="ВАШЕ ИМЯ"
+              autocomplete="off"
+              spellcheck="false"
+              style="flex:0 0 156px; background:#0c0e12; color:#ffd426; border:2px solid #f2c622; border-radius:6px; padding:5px 10px; font-weight:900; font-size:15px; letter-spacing:1.4px; text-align:center; text-transform:uppercase; outline:none;"
+            />
+            <button type="button" class="tod-btn active" id="btnPlateToggle" style="flex:0 0 64px; min-width:64px;">Вкл</button>
+          </div>
+        </div>
+        <div class="setting-group">
+          <h4>Посадка и объектив</h4>
+          <div class="s-row">
+            <label for="setFov">Угол обзора (FOV)</label>
+            <input id="setFov" type="range" min="48" max="82" step="1" value="59" />
+            <span class="s-val" id="valFov">59°</span>
+          </div>
+          <div class="s-row">
+            <label for="setSeatY">Высота сиденья</label>
+            <input id="setSeatY" type="range" min="-0.08" max="0.10" step="0.005" value="0.03" />
+            <span class="s-val" id="valSeatY">3 см</span>
+          </div>
+          <div class="s-row">
+            <label for="setSeatZ">Вылет вперёд / назад</label>
+            <input id="setSeatZ" type="range" min="-0.12" max="0.18" step="0.005" value="0.14" />
+            <span class="s-val" id="valSeatZ">14 см</span>
+          </div>
+          <div class="s-row">
+            <label for="setChaseH">Высота камеры (3-е лицо)</label>
+            <input id="setChaseH" type="range" min="1.00" max="2.60" step="0.05" value="1.80" />
+            <span class="s-val" id="valChaseH">1.80 м</span>
+          </div>
+          <div class="s-row">
+            <label for="setChasePitch">Наклон камеры (3-е лицо)</label>
+            <input id="setChasePitch" type="range" min="-12" max="12" step="0.5" value="-6" />
+            <span class="s-val" id="valChasePitch">-6.0°</span>
+          </div>
+        </div>
+        <div class="setting-group">
+          <h4>4-канальный микшер звука</h4>
+          <div class="s-row">
+            <label for="volMaster">Общая громкость</label>
+            <input id="volMaster" type="range" min="0" max="1" step="0.05" value="0.7" />
+            <span class="s-val" id="valMaster">70%</span>
+          </div>
+          <div class="s-row">
+            <label for="volEngine">Двигатель и выхлоп</label>
+            <input id="volEngine" type="range" min="0" max="1" step="0.05" value="1.0" />
+            <span class="s-val" id="valEngine">100%</span>
+          </div>
+          <div class="s-row">
+            <label for="volTires">Шины и снег</label>
+            <input id="volTires" type="range" min="0" max="1" step="0.05" value="1.0" />
+            <span class="s-val" id="valTires">100%</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- АВТОМАГНИТОЛА (PIONEER USB) -->
+    <div class="overlay hidden" id="stereoOverlay">
+      <div class="card">
+        <div class="modal-head">
+          <h2>Автомагнитола (O)</h2>
+          <button class="close-x" id="btnCloseStereo">✕</button>
+        </div>
+        <div class="stereo-face">
+          <div class="stereo-lcd">
+            <div class="stereo-track" id="stereoTrack">N'to — Trauma (Worakls Remix)</div>
+            <div class="stereo-meta">
+              <span id="stereoState">READY</span>
+              <span id="stereoTime">00:00 / 00:00</span>
+            </div>
+          </div>
+          <div class="stereo-controls">
+            <button class="sec-btn" id="stPrev">⏮ [</button>
+            <button class="sec-btn" id="stPlay">⏯ K</button>
+            <button class="sec-btn" id="stNext">⏭ ]</button>
+          </div>
+          <div class="s-row">
+            <label for="stVol">Громкость музыки</label>
+            <input id="stVol" type="range" min="0" max="1" step="0.05" value="0.5" />
+            <span class="s-val" id="valStVol">50%</span>
+          </div>
+          <label class="drop-zone" for="stFiles" style="display:block; margin-top: 10px;">
+            Нажмите или перетащите аудиофайлы (MP3 / OGG / WAV / FLAC)
+            <input id="stFiles" type="file" accept="audio/*" multiple style="display:none" />
+          </label>
+        </div>
+      </div>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
