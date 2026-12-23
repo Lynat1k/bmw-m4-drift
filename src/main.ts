@@ -237,8 +237,8 @@ let lookPitchOffset = 0;
 let zoomHeld = false;
 let showHands = false; // Чистый BMW M-руль по умолчанию; клавиша G включает/выключает перчатки!
 
-let currentMode: GameMode = window.location.hash.startsWith('#rally') ? 'rally' : 'sprint';
-let currentSeason: Season = window.location.hash.includes('winter') ? 'winter' : 'autumn';
+let currentMode: GameMode = window.location.hash.startsWith('#sprint') ? 'sprint' : 'rally';
+let currentSeason: Season = window.location.hash.includes('autumn') ? 'autumn' : 'winter';
 let currentSeed = parseHashSeed() ?? 201434;
 let phase: GamePhase = 'lobby';
 let cameraMode: CameraMode = 'cockpit';

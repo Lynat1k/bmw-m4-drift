@@ -230,7 +230,7 @@ export class RallyAudioEngine {
   public volEngine = 0.72;
   public volTires = 0.95;
 
-  // Автомагнитола (с треком по умолчанию N'to — Trauma (Worakls Remix), громкость 50%)
+  // Автомагнитола (с треком по умолчанию N'to — Trauma (Worakls Remix), громкость 35%)
   private audioEl: HTMLAudioElement;
   private playlist: Array<{ name: string; url: string; isObjectUrl?: boolean }> = [
     {
@@ -244,7 +244,7 @@ export class RallyAudioEngine {
 
   constructor() {
     this.audioEl = new Audio();
-    this.audioEl.volume = 0.50;
+    this.audioEl.volume = 0.35;
     this.audioEl.preload = 'auto';
     if (this.playlist.length > 0) {
       this.audioEl.src = this.playlist[0].url;

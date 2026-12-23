@@ -313,9 +313,9 @@
 
       <div class="bottom-right">
         <div class="status-pills">
-          <div class="pill on" id="pillSeason" style="cursor:pointer; pointer-events:auto;" title="Сменить трассу: Осень / Зима">🍁 Осень</div>
+          <div class="pill on" id="pillSeason" style="cursor:pointer; pointer-events:auto;" title="Сменить трассу: Осень / Зима">❄️ Зима</div>
           <div class="pill on" id="pillTime" style="cursor:pointer; pointer-events:auto;" title="Сменить время суток (T)">T: Рассвет 06:30</div>
-          <div class="pill on" id="pillBlizzard" style="cursor:pointer; pointer-events:auto;" title="Сменить силу ветра / пурги (B)">B: Ветер</div>
+          <div class="pill on" id="pillBlizzard" style="cursor:pointer; pointer-events:auto;" title="Сменить силу ветра / пурги (B)">B: Пурга</div>
           <div class="pill on" id="pillCam">C: Салон</div>
           <div class="pill" id="pillLights">L: Фары выкл</div>
           <div class="pill on" id="pillWipers">E: Дворники</div>
@@ -341,27 +341,27 @@
     <!-- ЛОББИ / ВЫБОР РЕЖИМА -->
     <div class="overlay" id="lobbyOverlay">
       <div class="card">
-        <div class="badge-top" id="lobbyBadge">+7°C · BMW M4 Competition (RWD) · Дождливая осень</div>
+        <div class="badge-top" id="lobbyBadge">−4°C · BMW M4 Competition (RWD) · Зимний туман</div>
         <h1>ТУМАН · Ралли и спринт</h1>
         <p class="lead" id="lobbyLead">
-          Заднеприводная BMW M4 Competition на мокрой осенней трассе в тумане и под дождём среди оранжево-красного леса и вихрей кленовых листьев. Переключайте камеру клавишей <b>C</b> (Салон / 3-е лицо).
+          Заднеприводная BMW M4 Competition на заснеженной трассе в тумане. Газ в повороте срывает корму в управляемый занос — переключайте камеру клавишей <b>C</b> (Салон / 3-е лицо).
         </p>
         <div class="mode-grid" id="seasonGrid" style="margin-bottom:10px;">
-          <button class="mode-btn season-btn selected" data-season="autumn">
+          <button class="mode-btn season-btn" data-season="autumn">
             <div class="m-title">🍁 Дождливая осень</div>
             <div class="m-desc">Мокрый асфальт с лужами, дождь, багряный лес и вихри кленовых листьев.</div>
           </button>
-          <button class="mode-btn season-btn" data-season="winter">
+          <button class="mode-btn season-btn selected" data-season="winter">
             <div class="m-title">❄️ Зимний лес</div>
             <div class="m-desc">Заснеженный зимник, глубокие сугробы, метель и позёмка в тумане.</div>
           </button>
         </div>
         <div class="mode-grid">
-          <button class="mode-btn selected" data-mode="sprint">
+          <button class="mode-btn" data-mode="sprint">
             <div class="m-title">Спринт · 2500 м</div>
             <div class="m-desc">Фиксированный спецучасток на лучшее время с финишной аркой.</div>
           </button>
-          <button class="mode-btn" data-mode="rally">
+          <button class="mode-btn selected" data-mode="rally">
             <div class="m-title">Бесконечное ралли</div>
             <div class="m-desc">Процедурная бесконечная трасса по сиду, едьте сколько хотите.</div>
           </button>
@@ -420,8 +420,8 @@
         <div class="setting-group">
           <h4>Трасса, погода, время суток и графика</h4>
           <div class="tod-presets" id="seasonPresets" style="margin-bottom:10px;">
-            <button type="button" class="tod-btn active" data-season="autumn">🍁 Дождливая осень</button>
-            <button type="button" class="tod-btn" data-season="winter">❄️ Зимний лес</button>
+            <button type="button" class="tod-btn" data-season="autumn">🍁 Дождливая осень</button>
+            <button type="button" class="tod-btn active" data-season="winter">❄️ Зимний лес</button>
           </div>
           <div class="s-row">
             <label for="setTime">Время суток (T)</label>
@@ -441,12 +441,12 @@
             <span class="s-val" id="valFog">0.011</span>
           </div>
           <div class="s-row">
-            <label for="setSnow" id="lblPrecip">Ливень и дождь</label>
+            <label for="setSnow" id="lblPrecip">Снегопад</label>
             <input id="setSnow" type="range" min="0" max="1" step="0.05" value="0.75" />
             <span class="s-val" id="valSnow">75%</span>
           </div>
           <div class="s-row">
-            <label for="setBlizzard" id="lblWind">Ветер и листопад</label>
+            <label for="setBlizzard" id="lblWind">Пурга и позёмка</label>
             <input id="setBlizzard" type="range" min="0" max="1" step="0.05" value="0.55" />
             <span class="s-val" id="valBlizzard">55%</span>
           </div>
@@ -566,8 +566,8 @@
           </div>
           <div class="s-row">
             <label for="stVol">Громкость музыки</label>
-            <input id="stVol" type="range" min="0" max="1" step="0.05" value="0.5" />
-            <span class="s-val" id="valStVol">50%</span>
+            <input id="stVol" type="range" min="0" max="1" step="0.05" value="0.35" />
+            <span class="s-val" id="valStVol">35%</span>
           </div>
           <label class="drop-zone" for="stFiles" style="display:block; margin-top: 10px;">
             Нажмите или перетащите аудиофайлы (MP3 / OGG / WAV / FLAC)
