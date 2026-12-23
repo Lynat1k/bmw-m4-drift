@@ -36,6 +36,14 @@ export interface BmwCarAsset {
   setBraking: (braking: boolean, reversing?: boolean) => void;
   setLights: (on: boolean) => void;
   setSeason: (season: 'winter' | 'autumn') => void;
+  setDryDriftSmoke: (enabled: boolean) => void;
+  emitBarrierSparks: (
+    carPos: THREE.Vector3,
+    carHeading: number,
+    side: -1 | 1,
+    intensity: number,
+    dt: number,
+  ) => void;
   setLicensePlate: (text: string, enabled?: boolean) => void;
   setInteriorMode: (inside: boolean) => void;
   updateWheels: (frontSpinRad: number, rearSpinRad: number, frontSteerRad: number) => void;
@@ -1656,6 +1664,7 @@ export function loadBmwM2Asset(
       uNightFactor: { value: 0.0 },
       uLampLight: { value: 0.0 },
       uAutumn: { value: 0.0 },
+      uDrySmoke: { value: 0.0 },
       uCarRearPos: { value: new THREE.Vector3() },
     },
     vertexShader: `
@@ -1739,6 +1748,7 @@ export function loadBmwM2Asset(
       uNightFactor: { value: 0.0 },
       uLampLight: { value: 0.0 },
       uAutumn: { value: 0.0 },
+      uDrySmoke: { value: 0.0 },
       uCarRearPos: { value: new THREE.Vector3() },
     },
     vertexShader: `
@@ -1763,6 +1773,7 @@ export function loadBmwM2Asset(
       uniform float uNightFactor;
       uniform float uLampLight;
       uniform float uAutumn;
+      uniform float uDrySmoke;
       varying float vAlpha;
       varying float vRearTailGlow;
       void main() {
@@ -1770,13 +1781,14 @@ export function loadBmwM2Asset(
         vec4 tex = texture2D(uMap, gl_PointCoord);
         vec3 snowDayCol = mix(vec3(0.82, 0.89, 0.96), vec3(0.96, 0.98, 1.0), smoothstep(0.65, 0.2, gl_PointCoord.y));
         vec3 rainDayCol = vec3(0.64, 0.70, 0.76);
-        vec3 dayCol = mix(snowDayCol, rainDayCol, uAutumn);
+        vec3 drySmokeCol = vec3(0.80, 0.82, 0.86);
+        vec3 dayCol = mix(mix(snowDayCol, rainDayCol, uAutumn), drySmokeCol, uDrySmoke);
         vec3 nightCol = vec3(0.07, 0.09, 0.14)
                       + vec3(0.26, 0.23, 0.18) * clamp(uLampLight, 0.0, 1.0)
                       + vec3(0.14, 0.02, 0.015) * vRearTailGlow;
         vec3 col = mix(dayCol, nightCol, uNightFactor);
         float nightAlpha = mix(1.0, 0.34 + clamp(uLampLight, 0.0, 1.0) * 0.22, uNightFactor);
-        float seasonAlpha = mix(1.0, 0.34, uAutumn);
+        float seasonAlpha = mix(mix(1.0, 0.34, uAutumn), 0.72, uDrySmoke);
         gl_FragColor = vec4(col, tex.a * vAlpha * nightAlpha * seasonAlpha);
       }
     `,
@@ -1787,6 +1799,63 @@ export function loadBmwM2Asset(
   scene.add(mistPoints);
   let mistCursor = 0;
   let mistAcc = 0;
+  let dryDriftSmoke = false;
+
+  // Компактный пул искр (160 шт.) при скольжении кузова BMW M4 о металлический отбойник
+  const sparkCount = 160;
+  const sparkPos = new Float32Array(sparkCount * 3);
+  const sparkAlpha = new Float32Array(sparkCount);
+  const sparkVel: THREE.Vector3[] = [];
+  const sparkLife = new Float32Array(sparkCount);
+  const sparkMaxLife = new Float32Array(sparkCount);
+  for (let i = 0; i < sparkCount; i++) {
+    sparkPos[i * 3 + 1] = -999;
+    sparkAlpha[i] = 0;
+    sparkVel.push(new THREE.Vector3());
+    sparkLife[i] = 0;
+    sparkMaxLife[i] = 1;
+  }
+  const sparkGeo = new THREE.BufferGeometry();
+  sparkGeo.setAttribute('position', new THREE.BufferAttribute(sparkPos, 3));
+  sparkGeo.setAttribute('aAlpha', new THREE.BufferAttribute(sparkAlpha, 1));
+  const sparkMat = new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    uniforms: {
+      uPixelRatio: { value: Math.min(window.devicePixelRatio || 1, 2) },
+    },
+    vertexShader: `
+      attribute float aAlpha;
+      uniform float uPixelRatio;
+      varying float vAlpha;
+      void main() {
+        vAlpha = aAlpha;
+        vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+        float dist = max(0.4, -mvPos.z);
+        gl_PointSize = clamp((0.065 * 460.0 * uPixelRatio) / dist, 2.0, 9.0);
+        gl_Position = projectionMatrix * mvPos;
+      }
+    `,
+    fragmentShader: `
+      varying float vAlpha;
+      void main() {
+        if (vAlpha < 0.01) discard;
+        vec2 p = gl_PointCoord - 0.5;
+        float r = length(p) * 2.0;
+        if (r > 1.0) discard;
+        float core = exp(-r * r * 5.0);
+        vec3 col = mix(vec3(1.0, 0.55, 0.12), vec3(1.0, 0.96, 0.80), core);
+        gl_FragColor = vec4(col * vAlpha * 1.8, (1.0 - r) * vAlpha);
+      }
+    `,
+  });
+  const sparkPoints = new THREE.Points(sparkGeo, sparkMat);
+  sparkPoints.frustumCulled = false;
+  sparkPoints.renderOrder = 6;
+  scene.add(sparkPoints);
+  let sparkCursor = 0;
+  let sparkAcc = 0;
 
   const asset: BmwCarAsset = {
     root,
@@ -1837,6 +1906,38 @@ export function loadBmwM2Asset(
       } else {
         wheelSnowUniform.value = 0.72;
         flakePoints.visible = true;
+      }
+    },
+    setDryDriftSmoke(enabled: boolean) {
+      dryDriftSmoke = enabled;
+      mistMat.uniforms.uDrySmoke.value = enabled ? 1.0 : 0.0;
+    },
+    emitBarrierSparks(carPos, carHeading, side, intensity, dt) {
+      const fx = -Math.sin(carHeading);
+      const fz = Math.cos(carHeading);
+      const rx = -Math.cos(carHeading);
+      const rz = -Math.sin(carHeading);
+      sparkAcc += (85 + intensity * 260) * dt;
+      while (sparkAcc >= 1) {
+        sparkAcc -= 1;
+        const i = sparkCursor;
+        sparkCursor = (sparkCursor + 1) % sparkCount;
+        const fwdOff = (Math.random() - 0.5) * 2.4;
+        const latOff = side * 0.96;
+        sparkPos[i * 3] = carPos.x + fx * fwdOff + rx * latOff;
+        sparkPos[i * 3 + 1] = carPos.y + 0.48 + Math.random() * 0.22;
+        sparkPos[i * 3 + 2] = carPos.z + fz * fwdOff + rz * latOff;
+        const backSpd = 6.0 + intensity * 14.0 + Math.random() * 5.0;
+        const outSpd = -side * (1.2 + Math.random() * 2.6);
+        sparkVel[i].set(
+          -fx * backSpd + rx * outSpd + (Math.random() - 0.5) * 2.2,
+          1.4 + Math.random() * 3.4,
+          -fz * backSpd + rz * outSpd + (Math.random() - 0.5) * 2.2,
+        );
+        const maxL = 0.16 + Math.random() * 0.18;
+        sparkLife[i] = maxL;
+        sparkMaxLife[i] = maxL;
+        sparkAlpha[i] = 1.0;
       }
     },
     setLicensePlate(text: string, enabled = true) {
@@ -1960,9 +2061,11 @@ export function loadBmwM2Asset(
         flakeCursor = (flakeCursor + 1) % flakeCount;
       }
 
-      // 2) ВОЗДУШНАЯ СНЕЖНАЯ ПУДРА (зимой) / ПОЛУПРОЗРАЧНЫЙ ВОДЯНОЙ ШЛЕЙФ С МОКРОГО АСФАЛЬТА (осенью)!
-      const mistRate =
-        currentSeason === 'autumn'
+      // 2) ВОЗДУШНАЯ СНЕЖНАЯ ПУДРА (зимой) / ВОДЯНОЙ ШЛЕЙФ (мокрый асфальт) / СИЗЫЙ ДЫМ РЕЗИНЫ (сухой серпантин!)
+      const dryActive = dryDriftSmoke && speedMs > 2.5 && (driftIntensity > 0.20 || rearWheelSlip > 0.30);
+      const mistRate = dryActive
+        ? Math.min(220, 45 + driftIntensity * 140 + rearWheelSlip * 120)
+        : currentSeason === 'autumn'
           ? Math.min(195, speedMs > 5.0 ? (speedMs - 4.0) * 4.5 + driftIntensity * 70 + rearWheelSlip * 45 : 0)
           : Math.min(
               260,
@@ -2054,6 +2157,27 @@ export function loadBmwM2Asset(
       mPosAttr.needsUpdate = true;
       mSizeAttr.needsUpdate = true;
       mAlphaAttr.needsUpdate = true;
+
+      // Интегрируем короткоживущие металлические искры при касании отбойника
+      const sPosAttr = sparkGeo.getAttribute('position') as THREE.BufferAttribute;
+      const sAlphaAttr = sparkGeo.getAttribute('aAlpha') as THREE.BufferAttribute;
+      for (let i = 0; i < sparkCount; i++) {
+        if (sparkLife[i] > 0) {
+          sparkLife[i] -= dt;
+          if (sparkLife[i] <= 0) {
+            sparkPos[i * 3 + 1] = -999;
+            sparkAlpha[i] = 0;
+          } else {
+            sparkVel[i].y -= 14.0 * dt;
+            sparkPos[i * 3] += sparkVel[i].x * dt;
+            sparkPos[i * 3 + 1] += sparkVel[i].y * dt;
+            sparkPos[i * 3 + 2] += sparkVel[i].z * dt;
+            sparkAlpha[i] = Math.min(1, (sparkLife[i] / sparkMaxLife[i]) * 1.4);
+          }
+        }
+      }
+      sPosAttr.needsUpdate = true;
+      sAlphaAttr.needsUpdate = true;
     },
   };
 

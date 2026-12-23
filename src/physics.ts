@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import { RallyTrack, ROAD_HALF_WIDTH, SNOWBANK_MAX_LAT, TrackProjection } from './track';
+import { RallyTrack, ROAD_HALF_WIDTH, SNOWBANK_MAX_LAT } from './track';
+import type { TrackProjection } from './track';
 
 export interface CarInput {
   throttle: number;  // 0..1
@@ -37,6 +38,10 @@ export interface CarPhysicsState {
   snowDepth: number;      // 0 = дорога, 0..1 = глубина в сугробе
   snowSplash: number;     // 0..1 всплеск снега на капот/стекло при въезде в сугроб
   impactImpulse: number;  // >0 в кадре удара о дерево/сильную кочку
+  barrierHitKind: 'metal' | 'wood' | 'rock' | null;
+  barrierHitImpulse: number;      // 0..1 пик удара о барьер
+  barrierScrapeIntensity: number; // 0..1 скольжение вдоль барьера (искры + скрежет)
+  cliffRespawned: boolean;
   suspensionBump: number; // >0 удар подвески
   braking: boolean;
   justShifted: boolean;
@@ -82,6 +87,7 @@ export class RallyCarPhysics {
   private smoothGroundY = 0;
   private impactPitchKick = 0;
   private impactRollKick = 0;
+  private wasOnBarrier = false;
 
   constructor(track: RallyTrack) {
     this.track = track;
@@ -90,6 +96,7 @@ export class RallyCarPhysics {
     this.smoothGroundY = this.state.pos.y;
     this.impactPitchKick = 0;
     this.impactRollKick = 0;
+    this.wasOnBarrier = false;
   }
 
   public reset(track: RallyTrack): void {
@@ -103,6 +110,7 @@ export class RallyCarPhysics {
     this.smoothGroundY = this.state.pos.y;
     this.impactPitchKick = 0;
     this.impactRollKick = 0;
+    this.wasOnBarrier = false;
   }
 
   private createInitialState(track: RallyTrack): CarPhysicsState {
@@ -139,6 +147,10 @@ export class RallyCarPhysics {
       snowDepth: 0,
       snowSplash: 0,
       impactImpulse: 0,
+      barrierHitKind: null,
+      barrierHitImpulse: 0,
+      barrierScrapeIntensity: 0,
+      cliffRespawned: false,
       suspensionBump: 0,
       braking: false,
       justShifted: false,
@@ -153,6 +165,10 @@ export class RallyCarPhysics {
     const s = this.state;
 
     s.impactImpulse = 0;
+    s.barrierHitKind = null;
+    s.barrierHitImpulse = 0;
+    s.barrierScrapeIntensity = 0;
+    s.cliffRespawned = false;
     s.suspensionBump = 0;
     s.justShifted = false;
     s.justLiftedThrottle =
@@ -486,8 +502,102 @@ export class RallyCarPhysics {
         }
       }
 
-      // Предельная граница глубокого леса (14.5 м от центра дороги)
-      if (Math.abs(proj.lateralOffset) > SNOWBANK_MAX_LAT) {
+      if (this.track.location === 'mountain') {
+        const feat = this.track.getFeatureAtS(proj.s);
+        const hasGuard = this.track.hasGuardrailAtS(proj.s);
+        const leftLimit: { lat: number; kind: 'wood' | 'rock' } =
+          feat?.kind === 'bridge'
+            ? { lat: -(ROAD_HALF_WIDTH - 0.52), kind: 'wood' }
+            : { lat: -(ROAD_HALF_WIDTH - 0.32), kind: 'rock' };
+        const rightLimit: { lat: number; kind: 'metal' | 'wood' | 'rock' } | null =
+          feat?.kind === 'bridge'
+            ? { lat: +(ROAD_HALF_WIDTH - 0.52), kind: 'wood' }
+            : feat?.kind === 'tunnel'
+              ? { lat: +(ROAD_HALF_WIDTH - 0.32), kind: 'rock' }
+              : hasGuard
+                ? { lat: +(ROAD_HALF_WIDTH - 0.46), kind: 'metal' }
+                : null;
+
+        let hitOccurred = false;
+        let hitSide: -1 | 1 = 1;
+        let hitKind: 'metal' | 'wood' | 'rock' = 'rock';
+        let limitLat = 0;
+
+        if (proj.lateralOffset < leftLimit.lat) {
+          hitOccurred = true;
+          hitSide = -1;
+          hitKind = leftLimit.kind;
+          limitLat = leftLimit.lat;
+        } else if (rightLimit && proj.lateralOffset > rightLimit.lat) {
+          hitOccurred = true;
+          hitSide = 1;
+          hitKind = rightLimit.kind;
+          limitLat = rightLimit.lat;
+        }
+
+        if (hitOccurred) {
+          const rx = proj.sample.right.x;
+          const rz = proj.sample.right.z;
+          const tx = proj.sample.tangent.x;
+          const tz = proj.sample.tangent.z;
+          const excess = proj.lateralOffset - limitLat;
+          s.pos.x -= rx * excess;
+          s.pos.z -= rz * excess;
+          s.lateralOffset = limitLat;
+
+          const vOut = (s.vx * rx + s.vz * rz) * hitSide;
+          let vTan = s.vx * tx + s.vz * tz;
+          if (vOut > 0) {
+            const vNormNew = -vOut * 0.12;
+            vTan *= Math.max(0.88, 1 - 0.55 * dt);
+            s.vx = tx * vTan + rx * (hitSide * vNormNew);
+            s.vz = tz * vTan + rz * (hitSide * vNormNew);
+          } else {
+            vTan *= Math.max(0.92, 1 - 0.35 * dt);
+          }
+
+          // Мягкое выравнивание курса вдоль барьера — позволяет красиво скользить кормой без «залипания»!
+          let diffH = proj.sample.heading - s.heading;
+          while (diffH > Math.PI) diffH -= Math.PI * 2;
+          while (diffH < -Math.PI) diffH += Math.PI * 2;
+          s.heading += diffH * Math.min(1, dt * 3.2);
+          s.yawRate *= 0.82;
+
+          s.barrierHitKind = hitKind;
+          s.barrierScrapeIntensity = Math.max(
+            s.barrierScrapeIntensity,
+            THREE.MathUtils.clamp(Math.abs(vTan) / 22, 0.12, 1),
+          );
+          if (!this.wasOnBarrier || vOut > 2.0) {
+            const imp = THREE.MathUtils.clamp(vOut / 10.5, 0.16, 1.0);
+            s.barrierHitImpulse = Math.max(s.barrierHitImpulse, imp);
+            s.impactImpulse = Math.max(s.impactImpulse, imp * 0.42);
+            this.impactRollKick = THREE.MathUtils.clamp(
+              this.impactRollKick - hitSide * imp * 0.08,
+              -0.14,
+              0.14,
+            );
+          }
+          s.projection = this.track.project(s.pos, proj.index);
+        } else if (!rightLimit && proj.lateralOffset > ROAD_HALF_WIDTH + 3.0) {
+          // Безопасный возврат на ось дороги при падении с открытого обрыва без отбойника
+          s.pos.copy(proj.sample.pos);
+          s.projection = this.track.project(s.pos, proj.index);
+          s.pos.y = s.projection.groundY;
+          this.smoothGroundY = s.pos.y;
+          this.prevGroundY = s.pos.y;
+          s.heading = proj.sample.heading;
+          s.vx = 0;
+          s.vz = 0;
+          s.yawRate = 0;
+          s.lateralOffset = 0;
+          s.cliffRespawned = true;
+          this.wasOnBarrier = false;
+          break;
+        }
+        this.wasOnBarrier = hitOccurred;
+      } else if (Math.abs(proj.lateralOffset) > SNOWBANK_MAX_LAT) {
+        // Предельная граница глубокого леса (14.5 м от центра дороги)
         const side = Math.sign(proj.lateralOffset);
         const excess = Math.abs(proj.lateralOffset) - SNOWBANK_MAX_LAT;
         s.pos.x -= proj.sample.right.x * side * excess;
