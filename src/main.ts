@@ -10,7 +10,7 @@ import { RallyAudioEngine } from './audio';
 import { createDaylightEnvMap, loadBmwM2Asset } from './bmwCar';
 import { createCockpitRig } from './cockpit';
 import { CarInput, RallyCarPhysics } from './physics';
-import { RallyTrack, Season, SPRINT_DISTANCE } from './track';
+import { RallyTrack, Season, SPRINT_DISTANCE, TrackLocation } from './track';
 import { buildFogWorld, FogWorld } from './world';
 
 type GameMode = 'sprint' | 'rally';
@@ -239,10 +239,12 @@ let showHands = false; // Чистый BMW M-руль по умолчанию; �
 
 let currentMode: GameMode = window.location.hash.startsWith('#sprint') ? 'sprint' : 'rally';
 let currentSeason: Season = window.location.hash.includes('autumn') ? 'autumn' : 'winter';
+let currentLocation: TrackLocation = window.location.hash.includes('mountain') ? 'mountain' : 'forest';
 let currentSeed = parseHashSeed() ?? 201434;
 let phase: GamePhase = 'lobby';
 let cameraMode: CameraMode = 'cockpit';
 let lightsOn = false;
+let userNightLightsPref = true;
 let wipersOn = true;
 let hudHidden = false;
 
@@ -371,7 +373,7 @@ applyRenderSize();
 window.addEventListener('resize', applyRenderSize);
 
 // === ПОСТРОЕНИЕ ТРАССЫ, МИРА, КОКПИТА И BMW M4 ===
-let track = new RallyTrack(currentMode, currentSeed, currentSeason);
+let track = new RallyTrack(currentMode, currentSeed, currentSeason, currentLocation);
 let world: FogWorld = buildFogWorld(scene, track);
 world.setFogDensity(fogDensity);
 
@@ -410,6 +412,7 @@ const hudProgressFill = document.getElementById('hudProgressFill')!;
 const hudGearEl = document.getElementById('hudGear')!;
 const hudSpeedEl = document.getElementById('hudSpeed')!;
 const driftPillEl = document.getElementById('driftPill')!;
+const pillLocationEl = document.getElementById('pillLocation')!;
 const pillSeasonEl = document.getElementById('pillSeason')!;
 const pillTimeEl = document.getElementById('pillTime')!;
 const pillBlizzardEl = document.getElementById('pillBlizzard')!;
@@ -544,9 +547,9 @@ function applyTimeOfDay(hour: number): void {
   timeOfDayHour = ((hour % 24) + 24) % 24;
   world.setTimeOfDay(timeOfDayHour);
   const nf = world.getNightFactor();
-  // Ближний свет работает ТОЛЬКО в сумерках и ночью (nf >= 0.50); на рассвете, днём и на закате выключен!
+  // Ближний свет работает в сумерках/ночью (по userNightLightsPref), а также автоматически внутри скальных тоннелей!
   const darkForLights = nf >= 0.50;
-  lightsOn = darkForLights;
+  lightsOn = darkForLights ? userNightLightsPref : false;
   cockpit.setLights(lightsOn);
   bmwCar.setLights(lightsOn);
   pillLightsEl.classList.toggle('on', lightsOn);
@@ -597,23 +600,42 @@ function applyBlizzard(val: number): void {
 
 function syncSeasonUi(): void {
   const isAutumn = currentSeason === 'autumn';
-  pillSeasonEl.textContent = isAutumn ? '🍁 Осень' : '❄️ Зима';
+  const isMountain = currentLocation === 'mountain';
+  pillLocationEl.textContent = isMountain ? '🏔️ Серпантин' : '🌲 Лес';
+  pillSeasonEl.textContent = isAutumn ? '🍁 Осень/Лето' : '❄️ Зима';
   const badgeEl = document.getElementById('lobbyBadge');
   const leadEl = document.getElementById('lobbyLead');
   const lblPrecip = document.getElementById('lblPrecip');
   const lblWind = document.getElementById('lblWind');
   if (badgeEl) {
-    badgeEl.textContent = isAutumn
-      ? '+7°C · BMW M4 Competition (RWD) · Дождливая осень'
-      : '−4°C · BMW M4 Competition (RWD) · Зимний туман';
+    if (isMountain) {
+      badgeEl.textContent = isAutumn
+        ? '+14°C · BMW M4 Competition (RWD) · Горный серпантин'
+        : '−6°C · BMW M4 Competition (RWD) · Зимний серпантин';
+    } else {
+      badgeEl.textContent = isAutumn
+        ? '+7°C · BMW M4 Competition (RWD) · Дождливая осень'
+        : '−4°C · BMW M4 Competition (RWD) · Зимний туман';
+    }
   }
   if (leadEl) {
-    leadEl.innerHTML = isAutumn
-      ? 'Заднеприводная BMW M4 Competition на мокрой осенней трассе в тумане и под дождём среди оранжево-красного леса и вихрей кленовых листьев. Переключайте камеру клавишей <b>C</b> (Салон / 3-е лицо).'
-      : 'Заднеприводная BMW M4 Competition на заснеженной трассе в тумане. Газ в повороте срывает корму в управляемый занос — переключайте камеру клавишей <b>C</b> (Салон / 3-е лицо).';
+    if (isMountain) {
+      leadEl.innerHTML =
+        'Заднеприводная BMW M4 Competition на <b>горном серпантине</b>: затяжные дуги и шпильки с отбойниками над обрывом, деревянные мосты у водопадов и каменные тоннели с эхом выхлопа. Камера — клавиша <b>C</b>.';
+    } else {
+      leadEl.innerHTML = isAutumn
+        ? 'Заднеприводная BMW M4 Competition на мокрой осенней трассе в тумане и под дождём среди оранжево-красного леса и вихрей кленовых листьев. Переключайте камеру клавишей <b>C</b> (Салон / 3-е лицо).'
+        : 'Заднеприводная BMW M4 Competition на заснеженной трассе в тумане. Газ в повороте срывает корму в управляемый занос — переключайте камеру клавишей <b>C</b> (Салон / 3-е лицо).';
+    }
   }
   if (lblPrecip) lblPrecip.textContent = isAutumn ? 'Ливень и дождь' : 'Снегопад';
   if (lblWind) lblWind.textContent = isAutumn ? 'Ветер и листопад' : 'Пурга и позёмка';
+  document.querySelectorAll<HTMLButtonElement>('.location-btn').forEach((b) => {
+    b.classList.toggle('selected', b.dataset.location === currentLocation);
+  });
+  document.querySelectorAll<HTMLButtonElement>('#locationPresets .tod-btn').forEach((b) => {
+    b.classList.toggle('active', b.dataset.location === currentLocation);
+  });
   document.querySelectorAll<HTMLButtonElement>('.season-btn').forEach((b) => {
     b.classList.toggle('selected', b.dataset.season === currentSeason);
   });
@@ -621,6 +643,14 @@ function syncSeasonUi(): void {
     b.classList.toggle('active', b.dataset.season === currentSeason);
   });
   applyBlizzard(blizzardIntensity);
+}
+
+function applyLocation(nextLoc: TrackLocation, rebuild = true): void {
+  currentLocation = nextLoc;
+  syncSeasonUi();
+  if (rebuild) {
+    rebuildRun(currentMode, currentSeed);
+  }
 }
 
 function applySeason(nextSeason: Season, rebuild = true): void {
@@ -667,7 +697,7 @@ function rebuildRun(mode: GameMode, seed?: number): void {
   );
 
   world.dispose();
-  track = new RallyTrack(currentMode, currentSeed, currentSeason);
+  track = new RallyTrack(currentMode, currentSeed, currentSeason, currentLocation);
   world = buildFogWorld(scene, track);
   world.setFogDensity(fogDensity);
   bmwCar.setSeason(currentSeason);
@@ -737,8 +767,13 @@ window.addEventListener('keydown', (e) => {
     wipersOn = !wipersOn;
     pillWipersEl.classList.toggle('on', wipersOn);
   } else if (code === 'KeyL') {
-    // В сумерках и ночью можно переключить ближний свет вручную; днём, на рассвете и на закате фары выключены
-    lightsOn = world.getNightFactor() >= 0.50 ? !lightsOn : false;
+    // В сумерках и ночью переключаем ручную настройку фар; днём/на рассвете/на закате фары включает только тоннель
+    if (world.getNightFactor() >= 0.50) {
+      userNightLightsPref = !userNightLightsPref;
+      lightsOn = userNightLightsPref;
+    } else {
+      lightsOn = world.getEnvironmentFactors().tunnelFactor >= 0.30;
+    }
     cockpit.setLights(lightsOn);
     bmwCar.setLights(lightsOn);
     pillLightsEl.classList.toggle('on', lightsOn);
@@ -891,15 +926,30 @@ function toggleFullscreen(): void {
 }
 
 // === КНОПКИ UI И НАСТРОЙКИ ===
+document.querySelectorAll<HTMLButtonElement>('.location-btn').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const loc = (btn.dataset.location as TrackLocation) || 'forest';
+    if (loc !== currentLocation) applyLocation(loc, true);
+  });
+});
+document.querySelectorAll<HTMLButtonElement>('#locationPresets .tod-btn').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const loc = (btn.dataset.location as TrackLocation) || 'forest';
+    if (loc !== currentLocation) applyLocation(loc, true);
+  });
+});
+pillLocationEl.addEventListener('click', () => {
+  applyLocation(currentLocation === 'forest' ? 'mountain' : 'forest', true);
+});
 document.querySelectorAll<HTMLButtonElement>('.season-btn').forEach((btn) => {
   btn.addEventListener('click', () => {
-    const s = (btn.dataset.season as Season) || 'autumn';
+    const s = (btn.dataset.season as Season) || 'winter';
     if (s !== currentSeason) applySeason(s, true);
   });
 });
 document.querySelectorAll<HTMLButtonElement>('#seasonPresets .tod-btn').forEach((btn) => {
   btn.addEventListener('click', () => {
-    const s = (btn.dataset.season as Season) || 'autumn';
+    const s = (btn.dataset.season as Season) || 'winter';
     if (s !== currentSeason) applySeason(s, true);
   });
 });
@@ -908,12 +958,12 @@ pillSeasonEl.addEventListener('click', () => {
 });
 syncSeasonUi();
 
-document.querySelectorAll<HTMLButtonElement>('.mode-btn:not(.season-btn)').forEach((btn) => {
+document.querySelectorAll<HTMLButtonElement>('.mode-btn:not(.season-btn):not(.location-btn)').forEach((btn) => {
   const mode = btn.dataset.mode as GameMode;
   btn.classList.toggle('selected', mode === currentMode);
   btn.addEventListener('click', () => {
     currentMode = mode;
-    document.querySelectorAll<HTMLButtonElement>('.mode-btn:not(.season-btn)').forEach((b) => {
+    document.querySelectorAll<HTMLButtonElement>('.mode-btn:not(.season-btn):not(.location-btn)').forEach((b) => {
       b.classList.toggle('selected', b.dataset.mode === currentMode);
     });
   });
@@ -1274,7 +1324,7 @@ function tick(now: number): void {
     const state = physics.step(input, dt);
     elapsedSec += dt;
 
-    if (state.impactImpulse > 0.05) {
+    if (state.impactImpulse > 0.05 && state.barrierHitKind === null) {
       const imp = state.impactImpulse;
       shakeAmp = Math.max(shakeAmp, 0.45 + imp * 1.95);
       impactRollKick = (Math.random() < 0.5 ? -1 : 1) * imp * 0.085;
@@ -1283,6 +1333,21 @@ function tick(now: number): void {
       impactFlash = Math.max(impactFlash, imp * 0.85);
       audio.playTreeCrash(imp);
     }
+    if (state.barrierHitImpulse > 0 && state.barrierHitKind) {
+      shakeAmp = Math.max(shakeAmp, state.barrierHitImpulse * 0.55);
+      audio.playBarrierHit(state.barrierHitKind, state.barrierHitImpulse, state.speedMs);
+    }
+    audio.updateBarrierScrape(state.barrierHitKind, state.barrierScrapeIntensity, state.speedKmh);
+    if (state.barrierHitKind === 'metal' && state.barrierScrapeIntensity > 0.05) {
+      bmwCar.emitBarrierSparks(
+        state.pos,
+        state.heading,
+        state.lateralOffset >= 0 ? 1 : -1,
+        state.barrierScrapeIntensity,
+        dt,
+      );
+    }
+    bmwCar.setDryDriftSmoke(currentLocation === 'mountain' && currentSeason === 'autumn' && snowIntensity < 0.15);
     if (state.suspensionBump > 0.18) {
       shakeAmp = Math.max(shakeAmp, state.suspensionBump * 0.45);
       audio.playSnowThump(state.suspensionBump * 0.45);
@@ -1348,6 +1413,18 @@ function tick(now: number): void {
       rebuildRun('rally');
     }
 
+    const envNow = world.getEnvironmentFactors();
+    const curNightNow = world.getNightFactor();
+    const wantLightsNow = curNightNow >= 0.50 ? userNightLightsPref : envNow.tunnelFactor >= 0.30;
+    if (wantLightsNow !== lightsOn) {
+      lightsOn = wantLightsNow;
+      cockpit.setLights(lightsOn);
+      bmwCar.setLights(lightsOn);
+      pillLightsEl.classList.toggle('on', lightsOn);
+      pillLightsEl.textContent = lightsOn ? 'L: Ближний' : 'L: Фары выкл';
+    }
+    audio.setEnvironmentFactors(envNow.tunnelFactor, envNow.bridgeFactor, envNow.waterfallProximity, state.speedKmh);
+
     const curBlizGust = blizzardIntensity * world.getWindGust();
     audio.update(
       state.rpm,
@@ -1403,8 +1480,8 @@ function tick(now: number): void {
       handbrake: input.handbrake,
       lightsOn,
       wipersOn,
-      snowIntensity,
-      blizzardGust: curBlizGust,
+      snowIntensity: snowIntensity * (1 - envNow.tunnelFactor),
+      blizzardGust: curBlizGust * (1 - envNow.tunnelFactor),
       snowSplash: state.snowSplash,
       driftIntensity: state.driftIntensity,
       slipAngleDeg: THREE.MathUtils.radToDeg(state.slipAngle),
@@ -1539,6 +1616,51 @@ requestAnimationFrame(tick);
   startDrive,
   setPhase,
   setCameraMode,
+  setLocation: (loc: TrackLocation) => {
+    applyLocation(loc, true);
+    world.update(physics.state.pos, physics.state.speedMs, 0.016, snowIntensity, physics.state.heading, blizzardIntensity, lightsOn);
+    composer.render();
+  },
+  getTrackFeatures: () => ({
+    location: currentLocation,
+    season: currentSeason,
+    mode: currentMode,
+    timeOfDayHour,
+    lightsOn,
+    features: track.features,
+    guardrailsCount: track.guardrails.length,
+    stereoVolume: audio.getStereoInfo(),
+  }),
+  teleportToS: (s: number, lateralOffset = 0) => {
+    const sp = track.sampleAtS(s);
+    physics.state.pos.set(
+      sp.pos.x + sp.right.x * lateralOffset,
+      sp.pos.y,
+      sp.pos.z + sp.right.z * lateralOffset,
+    );
+    const pr = track.project(physics.state.pos, Math.floor(s / track.step));
+    physics.state.pos.y = pr.groundY;
+    physics.state.projection = pr;
+    physics.state.heading = sp.heading;
+    physics.state.distanceS = s;
+    physics.state.lateralOffset = lateralOffset;
+    physics.state.vx = 0;
+    physics.state.vz = 0;
+    physics.state.yawRate = 0;
+    syncCarTransform();
+    world.update(physics.state.pos, 0, 0.016, snowIntensity, sp.heading, blizzardIntensity, lightsOn);
+    const env = world.getEnvironmentFactors();
+    const wantLights = world.getNightFactor() >= 0.50 ? userNightLightsPref : env.tunnelFactor >= 0.30;
+    if (wantLights !== lightsOn) {
+      lightsOn = wantLights;
+      cockpit.setLights(lightsOn);
+      bmwCar.setLights(lightsOn);
+      pillLightsEl.classList.toggle('on', lightsOn);
+      pillLightsEl.textContent = lightsOn ? 'L: Ближний' : 'L: Фары выкл';
+    }
+    composer.render();
+    return { s, y: physics.state.pos.y, env, lightsOn };
+  },
   setSeason: (season: Season) => {
     applySeason(season, true);
     world.update(physics.state.pos, physics.state.speedMs, 0.016, snowIntensity, physics.state.heading, blizzardIntensity, lightsOn);

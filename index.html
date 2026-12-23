@@ -313,7 +313,8 @@
 
       <div class="bottom-right">
         <div class="status-pills">
-          <div class="pill on" id="pillSeason" style="cursor:pointer; pointer-events:auto;" title="Сменить трассу: Осень / Зима">❄️ Зима</div>
+          <div class="pill on" id="pillLocation" style="cursor:pointer; pointer-events:auto;" title="Сменить локацию: Лес / Серпантин">🌲 Лес</div>
+          <div class="pill on" id="pillSeason" style="cursor:pointer; pointer-events:auto;" title="Сменить трассу: Зима / Осень–Лето">❄️ Зима</div>
           <div class="pill on" id="pillTime" style="cursor:pointer; pointer-events:auto;" title="Сменить время суток (T)">T: Рассвет 06:30</div>
           <div class="pill on" id="pillBlizzard" style="cursor:pointer; pointer-events:auto;" title="Сменить силу ветра / пурги (B)">B: Пурга</div>
           <div class="pill on" id="pillCam">C: Салон</div>
@@ -346,14 +347,24 @@
         <p class="lead" id="lobbyLead">
           Заднеприводная BMW M4 Competition на заснеженной трассе в тумане. Газ в повороте срывает корму в управляемый занос — переключайте камеру клавишей <b>C</b> (Салон / 3-е лицо).
         </p>
+        <div class="mode-grid" id="locationGrid" style="margin-bottom:10px;">
+          <button class="mode-btn location-btn selected" data-location="forest">
+            <div class="m-title">🌲 Лесная трасса</div>
+            <div class="m-desc">Густой лес в тумане, проминаемые обочины и скоростные дуги.</div>
+          </button>
+          <button class="mode-btn location-btn" data-location="mountain">
+            <div class="m-title">🏔️ Горный серпантин</div>
+            <div class="m-desc">Скалы и обрыв с отбойниками, водопады, деревянные мосты и тоннели.</div>
+          </button>
+        </div>
         <div class="mode-grid" id="seasonGrid" style="margin-bottom:10px;">
           <button class="mode-btn season-btn" data-season="autumn">
-            <div class="m-title">🍁 Дождливая осень</div>
-            <div class="m-desc">Мокрый асфальт с лужами, дождь, багряный лес и вихри кленовых листьев.</div>
+            <div class="m-title">🍁 Осень · Лето</div>
+            <div class="m-desc">Мокрый или сухой асфальт, багряный лес, горный серпантин и дождь.</div>
           </button>
           <button class="mode-btn season-btn selected" data-season="winter">
-            <div class="m-title">❄️ Зимний лес</div>
-            <div class="m-desc">Заснеженный зимник, глубокие сугробы, метель и позёмка в тумане.</div>
+            <div class="m-title">❄️ Снежная зима</div>
+            <div class="m-desc">Заснеженное покрытие, сугробы, метель и морозная дымка.</div>
           </button>
         </div>
         <div class="mode-grid">
@@ -418,10 +429,14 @@
           <button class="close-x" id="btnCloseSettings">✕</button>
         </div>
         <div class="setting-group">
-          <h4>Трасса, погода, время суток и графика</h4>
+          <h4>Локация, сезон, погода и графика</h4>
+          <div class="tod-presets" id="locationPresets" style="margin-bottom:10px;">
+            <button type="button" class="tod-btn active" data-location="forest">🌲 Лесная трасса</button>
+            <button type="button" class="tod-btn" data-location="mountain">🏔️ Горный серпантин</button>
+          </div>
           <div class="tod-presets" id="seasonPresets" style="margin-bottom:10px;">
-            <button type="button" class="tod-btn" data-season="autumn">🍁 Дождливая осень</button>
-            <button type="button" class="tod-btn active" data-season="winter">❄️ Зимний лес</button>
+            <button type="button" class="tod-btn" data-season="autumn">🍁 Осень · Лето</button>
+            <button type="button" class="tod-btn active" data-season="winter">❄️ Снежная зима</button>
           </div>
           <div class="s-row">
             <label for="setTime">Время суток (T)</label>
