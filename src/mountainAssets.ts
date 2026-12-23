@@ -288,23 +288,27 @@ function buildDistantMountainRing(isWinter: boolean): THREE.Group {
 }
 
 /** Собирает все 3D-сооружения «Горного серпантина»: хребты, деревянные мосты с водопадами, скальные тоннели и отбойники */
-export function buildMountainStructures(track: RallyTrack): MountainStructuresController {
+export function buildMountainStructures(
+  track: RallyTrack,
+  sharedRockTex?: {
+    map: THREE.CanvasTexture;
+    bumpMap: THREE.CanvasTexture;
+    roughnessMap: THREE.CanvasTexture;
+  },
+): MountainStructuresController {
   const group = new THREE.Group();
   group.name = 'mountain_structures_root';
   const isWinter = track.season === 'winter';
   const disposables: Array<{ dispose: () => void }> = [];
 
-  const rockTex = createMountainRockTextures(track.season);
+  const ownsRockTex = !sharedRockTex;
+  const rockTex = sharedRockTex ?? createMountainRockTextures(track.season);
   const woodTex = createWeatheredWoodTexture(isWinter);
   const mistTex = createWaterfallMistTexture();
-  disposables.push(
-    rockTex.map,
-    rockTex.bumpMap,
-    rockTex.roughnessMap,
-    woodTex.map,
-    woodTex.bumpMap,
-    mistTex,
-  );
+  if (ownsRockTex) {
+    disposables.push(rockTex.map, rockTex.bumpMap, rockTex.roughnessMap);
+  }
+  disposables.push(woodTex.map, woodTex.bumpMap, mistTex);
 
   // 1) Далёкие горные вершины на горизонте
   const mountainRing = buildDistantMountainRing(isWinter);

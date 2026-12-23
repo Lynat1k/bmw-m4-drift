@@ -2082,7 +2082,9 @@ export function buildFogWorld(scene: THREE.Scene, track: RallyTrack): FogWorld {
   buildSnowStrip(outerBankSteps, 1, snowMatOuter);
 
   // Для горного серпантина собираем 3D-хребты, деревянные мосты, водопады, скальные тоннели и металлические отбойники
-  const mountainStructures = isMountain ? buildMountainStructures(track) : null;
+  const mountainStructures = isMountain
+    ? buildMountainStructures(track, mountainRockTex ?? undefined)
+    : null;
   if (mountainStructures) {
     root.add(mountainStructures.group);
   }
@@ -4118,7 +4120,7 @@ export function buildFogWorld(scene: THREE.Scene, track: RallyTrack): FogWorld {
 
       // 3) Объёмная 3D-завеса облака снежной пыли НАД дорогой:
       // 10 срезов стоят на ФИКСИРОВАННОЙ МИРОВОЙ СЕТКЕ трассы (шаг 6.2 м) — абсолютно плавно на любой скорости 0..180 км/ч!
-      blizzardVolumeGroup.visible = blizzardIntensity > 0.04;
+      blizzardVolumeGroup.visible = !inTunnelHide && blizzardIntensity > 0.04;
       if (blizzardVolumeGroup.visible) {
         volumeUniforms.uWindOffset.value.copy(worldWindOffset);
         volumeUniforms.uBlizzard.value = blizzardIntensity;
@@ -4457,6 +4459,9 @@ export function buildFogWorld(scene: THREE.Scene, track: RallyTrack): FogWorld {
       tireTracks.dispose();
       snowDeform.dispose();
       mountainStructures?.dispose();
+      mountainRockTex?.map.dispose();
+      mountainRockTex?.bumpMap.dispose();
+      mountainRockTex?.roughnessMap.dispose();
       autumnRain?.dispose();
       autumnLeaves?.dispose();
       scene.remove(root);

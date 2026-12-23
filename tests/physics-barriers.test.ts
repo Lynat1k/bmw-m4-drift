@@ -7,10 +7,11 @@ test('car slides cleanly along metallic outer guardrail without dead-stopping', 
   const track = new RallyTrack('rally', 201434, 'autumn', 'mountain');
   const targetSample = track.samples.find(
     (sp) =>
-      sp.s > 200 &&
+      sp.s > 260 &&
       track.hasGuardrailAtS(sp.s) &&
       track.getFeatureAtS(sp.s) === null &&
-      track.hasGuardrailAtS(sp.s + 16),
+      track.hasGuardrailAtS(sp.s + 22) &&
+      track.getFeatureAtS(sp.s + 22) === null,
   );
   assert.ok(targetSample, 'expected sample with guardrail span');
 

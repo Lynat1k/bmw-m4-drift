@@ -590,6 +590,17 @@ export class RallyTrack {
           this.guardrails.push({ ...sp });
         }
       }
+      // Притягиваем края отбойников точно к границам мостов и тоннелей (убираем зазоры 1.5–3.9 м у порталов!)
+      for (const g of this.guardrails) {
+        for (const f of this.features) {
+          if (f.sStart >= g.sEnd && f.sStart - g.sEnd <= 4.5) {
+            g.sEnd = f.sStart;
+          }
+          if (g.sStart >= f.sEnd && g.sStart - f.sEnd <= 4.5) {
+            g.sStart = f.sEnd;
+          }
+        }
+      }
     }
   }
 

@@ -78,6 +78,20 @@ test('mountain track builds guardrails covering sharp turns outside bridges and 
     }
   }
   assert.ok(checkedSharp >= 20, `expected >= 20 sharp turn samples, got ${checkedSharp}`);
+
+  // No portal gaps between approach guardrails and bridges/tunnels
+  for (const f of track.features) {
+    assert.equal(
+      track.hasGuardrailAtS(f.sStart - 0.1),
+      true,
+      `gap before ${f.kind} portal at s=${f.sStart}`,
+    );
+    assert.equal(
+      track.hasGuardrailAtS(f.sEnd + 0.1),
+      true,
+      `gap after ${f.kind} portal at s=${f.sEnd}`,
+    );
+  }
 });
 
 test('mountain cross-section supports bridge deck physically while carving ravine and cliff visually', () => {
