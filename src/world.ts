@@ -438,46 +438,50 @@ function createSpruceBoughTexture(): THREE.CanvasTexture {
     }
   };
 
-  // Слой 1: Теневые нижние веточки (создают глубину хвои)
+  const clampX = (x: number) => Math.max(30, Math.min(482, x));
+  const clampY = (y: number) => Math.max(24, Math.min(490, y));
+
+  // Слой 1: Теневые нижние веточки (строго в пределах [30, 482] — без обрезки по краям квада!)
   for (let row = 0; row < 20; row++) {
     const u = row / 19; // 0 = основание (низ), 1 = кончик (верх)
-    const y0 = 478 - u * 425;
-    const span = (1 - Math.pow(u, 0.85)) * 185 + 26;
+    const y0 = 474 - u * 418;
+    const span = (1 - Math.pow(u, 0.85)) * 165 + 20;
     for (const side of [-1, 1] as const) {
       const spreadAng = -Math.PI * 0.5 + side * (0.58 + (1 - u) * 0.42 + (rnd() - 0.5) * 0.18);
-      const len = span * (0.76 + rnd() * 0.34);
-      const x1 = 256 + Math.cos(spreadAng) * len;
-      const y1 = y0 + Math.sin(spreadAng) * len;
-      drawNeedleShoot(256, y0, x1, y1, 12 + (1 - u) * 10, 0.15 + u * 0.25);
+      const len = span * (0.74 + rnd() * 0.30);
+      const x1 = clampX(256 + Math.cos(spreadAng) * len);
+      const y1 = clampY(y0 + Math.sin(spreadAng) * len);
+      drawNeedleShoot(256, y0, x1, y1, 12 + (1 - u) * 9, 0.18 + u * 0.25);
 
       // Боковые под-побеги на длинных лапах
-      if (len > 75) {
+      if (len > 70) {
         const mx = (256 + x1) * 0.52;
         const my = (y0 + y1) * 0.52;
         for (const subSide of [-1, 1] as const) {
           const sa = spreadAng + subSide * (0.45 + rnd() * 0.22);
-          const sl = len * (0.36 + rnd() * 0.20);
-          drawNeedleShoot(mx, my, mx + Math.cos(sa) * sl, my + Math.sin(sa) * sl, 10 + (1 - u) * 6, 0.35 + u * 0.3);
+          const sl = len * (0.34 + rnd() * 0.18);
+          drawNeedleShoot(mx, my, clampX(mx + Math.cos(sa) * sl), clampY(my + Math.sin(sa) * sl), 10 + (1 - u) * 6, 0.35 + u * 0.3);
         }
       }
     }
   }
 
-  // Центральный верхний побег
-  drawNeedleShoot(256, 480, 256, 26, 15, 0.48);
+  // Пышный центральный побег (прикрывает деревянную ось в mipmap-уровнях)
+  drawNeedleShoot(256, 476, 256, 30, 17, 0.32);
+  drawNeedleShoot(256, 474, 256, 38, 13, 0.50);
 
   // Слой 2: Естественные рваные шапки и хлопья снега поверх хвойных веточек!
   for (let row = 1; row < 18; row++) {
     const u = row / 18;
-    const y0 = 468 - u * 410;
-    const span = (1 - Math.pow(u, 0.88)) * 162 + 18;
+    const y0 = 464 - u * 404;
+    const span = (1 - Math.pow(u, 0.88)) * 148 + 16;
     const blobs = Math.max(3, Math.round(10 - u * 6));
     for (let k = 0; k < blobs; k++) {
       const f = (k / Math.max(1, blobs - 1)) * 2 - 1;
-      const sx = 256 + f * span * (0.55 + rnd() * 0.42);
-      const sy = y0 - Math.abs(f) * (28 + (1 - u) * 28) + (rnd() - 0.5) * 18;
-      const rx = 10 + (1 - u * 0.4) * (10 + rnd() * 14);
-      const ry = 5 + rnd() * 8;
+      const sx = clampX(256 + f * span * (0.55 + rnd() * 0.40));
+      const sy = clampY(y0 - Math.abs(f) * (24 + (1 - u) * 24) + (rnd() - 0.5) * 16);
+      const rx = 10 + (1 - u * 0.4) * (10 + rnd() * 13);
+      const ry = 5 + rnd() * 7;
       // Голубоватая тень под снежным комком
       ctx.fillStyle = 'rgba(174, 192, 212, 0.78)';
       ctx.beginPath();
@@ -498,9 +502,19 @@ function createSpruceBoughTexture(): THREE.CanvasTexture {
   return tex;
 }
 
-/** Создаёт ОДНУ изогнутую 3D-лапу ели (дугообразный провис + V-объём + вертексное AO у ствола!) */
-function createCurvedBoughCard(length: number, width: number, droopAmt: number, heightShade = 1.0): THREE.BufferGeometry {
-  const segL = 3;
+/**
+ * Создаёт ОБЪЁМНУЮ 3D-лапу хвои (куполообразная дуговая ветка + пересекающаяся наклонная «шторка» под ~68°),
+ * благодаря чему ветки выглядят пушистыми и объёмными с любого ракурса — даже строго сбоку и снизу на обрыве!
+ */
+function createVolumetricBoughCluster(
+  length: number,
+  width: number,
+  droopAmt: number,
+  heightShade = 1.0,
+  addCurtainFin = true,
+  isFarLod = false,
+): THREE.BufferGeometry {
+  const segL = isFarLod ? 1 : 2;
   const segW = 2;
   const positions: number[] = [];
   const normals: number[] = [];
@@ -508,24 +522,27 @@ function createCurvedBoughCard(length: number, width: number, droopAmt: number, 
   const colors: number[] = [];
   const indices: number[] = [];
 
+  // Часть A: глубокий арочный 3D-купол ветки (8 треуг. для ближнего LOD, 4 треуг. для дальнего!)
   for (let il = 0; il <= segL; il++) {
     const v = il / segL; // 0 = у ствола, 1 = кончик лапы
     const z = v * length;
-    // Естественный провис под тяжестью снега + лёгкий загиб кончика чуть вверх!
-    const yDroop = -Math.pow(v, 1.45) * droopAmt + Math.pow(v, 3.0) * droopAmt * 0.22;
+    const yDroop = -Math.pow(v, 1.35) * droopAmt;
 
     for (let iw = 0; iw <= segW; iw++) {
       const u = iw / segW; // 0..1
       const x = (u - 0.5) * width;
-      // Лёгкий купол/V-профиль поперёк ветки (центр чуть выше краёв) -> даёт объём и сбоку!
-      const yArch = (1 - Math.abs(u * 2 - 1)) * (width * 0.14) * (1 - v * 0.3);
+      const yArch = (1 - Math.abs(u * 2 - 1)) * (width * 0.25) * (1 - v * 0.25);
       positions.push(x, yDroop + yArch, z);
-      normals.push((u - 0.5) * 0.35, 0.92, 0.15);
-      uvs.push(u, 1 - v); // UV v=1 у основания (вниз canvas y=512), v=0 на кончике (y=0)!
+      const nx = (u - 0.5) * 0.55;
+      const ny = 0.78;
+      const nz = 0.28 + v * 0.25;
+      const invL = 1.0 / Math.hypot(nx, ny, nz);
+      normals.push(nx * invL, ny * invL, nz * invL);
+      uvs.push(u, 1 - v);
 
-      // Глубокое вертексное AO: густая тёмная тень внутри кроны у ствола и на нижних лапах, светлее на внешних кончиках!
-      const ao = THREE.MathUtils.clamp((0.18 + Math.pow(v, 0.85) * 0.84) * (0.48 + heightShade * 0.56), 0.15, 1.05);
-      colors.push(ao * 0.90, ao * 0.96, Math.min(1.05, ao * 1.05));
+      // Нейтральное AO (без голубого оттенка, чтобы зелёная хвоя оставалась естественной!)
+      const ao = THREE.MathUtils.clamp((0.36 + Math.pow(v, 0.75) * 0.68) * (0.62 + heightShade * 0.42), 0.32, 1.04);
+      colors.push(ao, ao, ao);
     }
   }
 
@@ -540,6 +557,37 @@ function createCurvedBoughCard(length: number, width: number, droopAmt: number, 
     }
   }
 
+  // Часть B: пересекающаяся диагональная свисающая «шторка» хвои (~68°), видимая строго анфас сбоку и снизу (2 треуг.)
+  if (addCurtainFin && !isFarLod) {
+    const finBase = positions.length / 3;
+    const tiltCos = Math.cos(1.18);
+    const tiltSin = Math.sin(1.18);
+    const fSegL = 1;
+    for (let il = 0; il <= fSegL; il++) {
+      const v = 0.08 + (il / fSegL) * 0.84;
+      const z = v * length;
+      const yDroop = -Math.pow(v, 1.35) * droopAmt;
+      const yMid = yDroop + width * 0.14 * (1 - v * 0.25) - width * 0.06;
+      const finHalf = width * 0.28 * (1 - v * 0.32);
+
+      for (let iw = 0; iw <= 1; iw++) {
+        const s = iw === 0 ? -1 : 1;
+        const dx = s * finHalf * tiltCos;
+        const dy = s * finHalf * tiltSin;
+        positions.push(dx, yMid + dy, z);
+        const nx = tiltSin * 0.62;
+        const ny = 0.68;
+        const nz = 0.28;
+        const invL = 1.0 / Math.hypot(nx, ny, nz);
+        normals.push(nx * invL, ny * invL, nz * invL);
+        uvs.push(iw, 1 - v);
+        const ao = THREE.MathUtils.clamp((0.34 + Math.pow(v, 0.75) * 0.62) * (0.60 + heightShade * 0.40), 0.30, 1.0);
+        colors.push(ao, ao, ao);
+      }
+    }
+    indices.push(finBase, finBase + 2, finBase + 1, finBase + 1, finBase + 2, finBase + 3);
+  }
+
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
@@ -547,6 +595,29 @@ function createCurvedBoughCard(length: number, width: number, droopAmt: number, 
   geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
   geo.setIndex(indices);
   return geo;
+}
+
+/** Исправляет резкую инверсию нормали у обратных граней DoubleSide-хвои, чтобы ветки снизу не чернели и не желтели */
+function applyVolumetricConiferShading(mat: THREE.MeshStandardMaterial): void {
+  mat.onBeforeCompile = (shader) => {
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        if (!gl_FrontFacing) {
+          diffuseColor.rgb *= 0.80;
+        }
+        `,
+      )
+      .replace(
+        '#include <normal_fragment_maps>',
+        `#include <normal_fragment_maps>
+        if (!gl_FrontFacing) {
+          normal = normalize(mix(-normal, vec3(0.0, 0.84, 0.54), 0.58));
+        }
+        `,
+      );
+  };
 }
 
 /** Объединяет массив BufferGeometry с сохранением position, normal, uv и color */
@@ -618,16 +689,29 @@ function mergeTexturedGeometries(geos: THREE.BufferGeometry[]): THREE.BufferGeom
 }
 
 /**
- * ТИП 1 — РЕАЛИСТИЧНАЯ АЖУРНАЯ СЕВЕРНАЯ ЕЛЬ (AAA-техника как в Dirt Rally / SnowRunner / −34°):
- * - Реальный текстурированный 3D-ствол с корой (виден в просветах между ветками!)
- * - 56 индивидуальных изогнутых 3D-лап с альфа-текстурой хвойных иголок и рваного снега!
+ * ТИП 1 — ОБЪЁМНАЯ АЛЬПИЙСКАЯ ЕЛЬ:
+ * - Живой слегка изогнутый 3D-ствол с корой
+ * - 18 густых перекрывающихся спиральных мутовок с ниспадающими объёмными 3D-лапами (с вертикальной «шторкой» хвои!)
+ * - Пышная 3-лучевая верхушка без плоских «тарелок» и пустых промежутков
  */
-function createReal3DSpruce(): {
+function createReal3DSpruce(isFarLod = false): {
   trunkGeo: THREE.BufferGeometry;
   boughsGeo: THREE.BufferGeometry;
 } {
-  const trunk = new THREE.CylinderGeometry(0.055, 0.25, 11.6, 8, 5);
-  trunk.translate(0, 5.8, 0);
+  const trunk = isFarLod
+    ? new THREE.CylinderGeometry(0.05, 0.23, 12.0, 5, 1)
+    : new THREE.CylinderGeometry(0.04, 0.23, 12.0, 6, 5);
+  trunk.translate(0, 6.0, 0);
+  if (!isFarLod) {
+    const tPos = trunk.getAttribute('position') as THREE.BufferAttribute;
+    for (let i = 0; i < tPos.count; i++) {
+      const py = tPos.getY(i);
+      const bendW = Math.min(1, py / 2.2);
+      tPos.setX(i, tPos.getX(i) + Math.sin(py * 0.42) * 0.08 * bendW);
+      tPos.setZ(i, tPos.getZ(i) + Math.cos(py * 0.35) * 0.06 * bendW);
+    }
+    trunk.computeVertexNormals();
+  }
 
   let rs = 44219;
   const rnd = () => {
@@ -636,35 +720,44 @@ function createReal3DSpruce(): {
   };
 
   const boughs: THREE.BufferGeometry[] = [];
-  const tiers = 13;
+  const tiers = isFarLod ? 10 : 15;
+  let bIdx = 0;
   for (let tier = 0; tier < tiers; tier++) {
     const u = tier / (tiers - 1); // 0 = низ, 1 = макушка
-    const yBase = 1.25 + u * 9.85;
-    const maxLen = THREE.MathUtils.lerp(2.75, 0.55, Math.pow(u, 0.85));
-    const count = Math.max(3, Math.round(7.5 - u * 4.0));
+    const yBase = 0.80 + u * 10.6;
+    const maxLen = THREE.MathUtils.lerp(2.85, 0.58, Math.pow(u, 0.82));
+    const count = isFarLod ? 3 : tier < 4 ? 5 : tier < 10 ? 4 : 3;
     const goldenOffset = tier * 2.39996;
+    const bendW = isFarLod ? 0 : Math.min(1, yBase / 2.2);
+    const offX = Math.sin(yBase * 0.42) * 0.08 * bendW;
+    const offZ = Math.cos(yBase * 0.35) * 0.06 * bendW;
 
     for (let k = 0; k < count; k++) {
-      const ang = goldenOffset + (k / count) * Math.PI * 2 + (rnd() - 0.5) * 0.42;
-      const len = maxLen * (0.78 + rnd() * 0.36);
-      const w = len * (0.68 + rnd() * 0.18);
-      const droop = len * (0.18 + (1 - u) * 0.22);
-      const g = createCurvedBoughCard(len, w, droop, u);
-      // Лёгкий поперечный крен для живого 3D-объёма
-      g.rotateZ((rnd() - 0.5) * 0.35);
-      g.rotateX(0.08 + (1 - u) * 0.14);
+      const ang = goldenOffset + (k / count) * Math.PI * 2 + (rnd() - 0.5) * 0.48;
+      // Естественная асимметрия длины лап убирает «правильный конус»
+      const len = maxLen * (0.72 + rnd() * 0.48);
+      const w = isFarLod ? len * 1.05 : len * (0.88 + rnd() * 0.22);
+      const droop = len * (0.28 + (1 - u) * 0.22);
+      const useFin = !isFarLod && (bIdx++ % 3) !== 0; // ~67% веток с вертикальной шторкой хвои
+      const g = createVolumetricBoughCluster(len, w, droop, u, useFin, isFarLod);
+      g.rotateZ((rnd() - 0.5) * 0.45);
+      // Грациозный ниспадающий угол 25°–38° перекрывает промежуток до нижнего яруса!
+      g.rotateX(0.24 + (1 - u) * 0.20 + (rnd() - 0.5) * 0.10);
       g.rotateY(ang);
-      g.translate(0, yBase + (rnd() - 0.5) * 0.38, 0);
+      g.translate(offX, yBase + (rnd() - 0.5) * 0.34, offZ);
       boughs.push(g);
     }
   }
 
-  // 2 скрещённые вертикальные веточки на самой макушке
-  for (let m = 0; m < 2; m++) {
-    const top = createCurvedBoughCard(1.15, 0.62, 0.05);
-    top.rotateX(-Math.PI * 0.5);
-    top.rotateY(m * Math.PI * 0.5);
-    top.translate(0, 10.95, 0);
+  // Пышная остроконечная макушка ели
+  const topOffX = isFarLod ? 0 : Math.sin(11.4 * 0.42) * 0.08;
+  const topOffZ = isFarLod ? 0 : Math.cos(11.4 * 0.35) * 0.06;
+  const topCount = isFarLod ? 2 : 3;
+  for (let m = 0; m < topCount; m++) {
+    const top = createVolumetricBoughCluster(1.55, 0.85, 0.08, 1.0, false, isFarLod);
+    top.rotateX(-Math.PI * 0.44);
+    top.rotateY((m * Math.PI) / topCount);
+    top.translate(topOffX, 10.85, topOffZ);
     boughs.push(top);
   }
 
@@ -675,10 +768,10 @@ function createReal3DSpruce(): {
 }
 
 /**
- * ТИП 2 — ВЫСОКАЯ МАЧТОВАЯ СОСНА (толстый ствол в коре у самой дороги, редкие сухие сучки снизу,
- * а густая хвойная крона начинается высоко наверху — точно как на референсе!)
+ * ТИП 2 — ГОРНАЯ СОСНА (изогнутый S-ствол, мощные восходящие ветви кроны и пышная неправильная крона
+ * БЕЗ торчащих сухих колышков и плоских «телеграфных перекладин» в тумане!)
  */
-function createReal3DTallPine(): {
+function createReal3DTallPine(isFarLod = false): {
   trunkGeo: THREE.BufferGeometry;
   boughsGeo: THREE.BufferGeometry;
 } {
@@ -688,41 +781,86 @@ function createReal3DTallPine(): {
     return rs / 4294967296;
   };
 
+  const trunkOffX = (y: number) => Math.sin(y * 0.24) * 0.34 * Math.min(1, y / 4.0);
+  const trunkOffZ = (y: number) => Math.cos(y * 0.19) * 0.24 * Math.min(1, y / 4.0);
+
   const trunkParts: THREE.BufferGeometry[] = [];
-  const mainTrunk = new THREE.CylinderGeometry(0.11, 0.34, 19.5, 9, 6);
-  mainTrunk.translate(0, 9.75, 0);
+  const mainTrunk = isFarLod
+    ? new THREE.CylinderGeometry(0.08, 0.32, 18.4, 5, 3)
+    : new THREE.CylinderGeometry(0.08, 0.32, 18.4, 6, 5);
+  mainTrunk.translate(0, 9.2, 0);
+  const mtPos = mainTrunk.getAttribute('position') as THREE.BufferAttribute;
+  for (let i = 0; i < mtPos.count; i++) {
+    const py = mtPos.getY(i);
+    mtPos.setX(i, mtPos.getX(i) + trunkOffX(py));
+    mtPos.setZ(i, mtPos.getZ(i) + trunkOffZ(py));
+  }
+  mainTrunk.computeVertexNormals();
   trunkParts.push(mainTrunk);
 
-  // Редкие тонкие сухие сучки на нижней и средней части ствола (3..9 м)
-  for (let i = 0; i < 9; i++) {
-    const y = 3.2 + i * 0.72 + rnd() * 0.4;
-    const len = 0.65 + rnd() * 1.15;
-    const twig = new THREE.CylinderGeometry(0.012, 0.036, len, 5);
-    twig.translate(0, len * 0.5, 0);
-    twig.rotateZ(1.05 + (rnd() - 0.5) * 0.35);
-    twig.rotateY(rnd() * Math.PI * 2);
-    twig.translate(0, y, 0);
-    trunkParts.push(twig);
+  // 4 искривлённые восходящие несущие ветви кроны (только для ближнего LOD)
+  if (!isFarLod) {
+    for (let i = 0; i < 4; i++) {
+      const y = 6.6 + i * 2.5 + (rnd() - 0.5) * 0.5;
+      const len = 2.2 + rnd() * 1.1;
+      const limb = new THREE.CylinderGeometry(0.03, 0.085, len, 4);
+      limb.translate(0, len * 0.5, 0);
+      limb.rotateZ(0.74 + rnd() * 0.34); // 42°–62° наружу
+      limb.rotateY(i * 2.399 + rnd() * 0.6);
+      limb.translate(trunkOffX(y), y, trunkOffZ(y));
+      trunkParts.push(limb);
+    }
   }
 
-  // Пушистая крона высоко наверху (10.5..19.5 м)
   const boughs: THREE.BufferGeometry[] = [];
-  for (let tier = 0; tier < 8; tier++) {
-    const u = tier / 7;
-    const yBase = 10.5 + u * 8.6;
-    const maxLen = THREE.MathUtils.lerp(3.1, 1.0, Math.pow(u, 0.75));
-    const count = Math.max(4, Math.round(7 - u * 2.5));
-    for (let k = 0; k < count; k++) {
-      const ang = tier * 2.399 + (k / count) * Math.PI * 2 + (rnd() - 0.5) * 0.45;
-      const len = maxLen * (0.75 + rnd() * 0.35);
-      const w = len * 0.72;
-      const g = createCurvedBoughCard(len, w, len * 0.22, u);
-      g.rotateZ((rnd() - 0.5) * 0.32);
-      g.rotateX(0.05 + (1 - u) * 0.12);
-      g.rotateY(ang);
-      g.translate(0, yBase + (rnd() - 0.5) * 0.55, 0);
+
+  if (!isFarLod) {
+    // Нижние асимметричные хвойные пучки (4.8..7.5 м) — оживляют силуэт ствола
+    for (let k = 0; k < 3; k++) {
+      const y = 5.0 + k * 0.95 + (rnd() - 0.5) * 0.35;
+      const len = 1.9 + rnd() * 0.9;
+      const g = createVolumetricBoughCluster(len, len * 0.95, len * 0.28, 0.35, true, false);
+      g.rotateZ((rnd() - 0.5) * 0.65);
+      g.rotateX(0.14 + (rnd() - 0.35) * 0.52);
+      g.rotateY(k * 2.1 + rnd() * 0.9);
+      g.translate(trunkOffX(y), y, trunkOffZ(y));
       boughs.push(g);
     }
+  }
+
+  // Основная пышная многоярусная крона альпийской сосны
+  const tiers = isFarLod ? 7 : 10;
+  let bIdx = 0;
+  for (let tier = 0; tier < tiers; tier++) {
+    const u = tier / (tiers - 1);
+    const yBase = 7.5 + u * 10.5;
+    const profile = Math.sin(Math.pow(u, 0.72) * Math.PI * 0.85 + 0.22);
+    const maxLen = 1.90 + profile * 2.05;
+    const count = 3;
+    for (let k = 0; k < count; k++) {
+      const ang = tier * 2.399 + (k / count) * Math.PI * 2 + (rnd() - 0.5) * 0.62;
+      const len = maxLen * (0.72 + rnd() * 0.44);
+      const w = isFarLod ? len * 1.08 : len * 0.96;
+      const useFin = !isFarLod && (bIdx++ % 3) !== 0;
+      const g = createVolumetricBoughCluster(len, w, len * 0.24, 0.4 + u * 0.6, useFin, isFarLod);
+      g.rotateZ((rnd() - 0.5) * 0.65);
+      g.rotateX(0.12 + (rnd() - 0.35) * 0.55);
+      g.rotateY(ang);
+      g.translate(trunkOffX(yBase), yBase + (rnd() - 0.5) * 0.75, trunkOffZ(yBase));
+      boughs.push(g);
+    }
+  }
+
+  // Округлая/рваная верхушечная шапка (17.6..18.5 м)
+  const topCount = isFarLod ? 2 : 3;
+  for (let m = 0; m < topCount; m++) {
+    const y = 17.6 + m * 0.35;
+    const top = createVolumetricBoughCluster(2.2, 1.90, 0.20, 1.0, !isFarLod, isFarLod);
+    top.rotateZ((rnd() - 0.5) * 0.45);
+    top.rotateX(-0.62 + (rnd() - 0.5) * 0.35);
+    top.rotateY(m * (Math.PI * 2 / topCount) + rnd() * 0.5);
+    top.translate(trunkOffX(y), y, trunkOffZ(y));
+    boughs.push(top);
   }
 
   return {
@@ -2170,7 +2308,7 @@ export function buildFogWorld(scene: THREE.Scene, track: RallyTrack): FogWorld {
   const forestBands: Array<{ minD: number; maxD: number; prob: number; countMax: number; far: boolean }> = [
     { minD: 3.4, maxD: 8.6, prob: 0.88, countMax: 1, far: false },
     { minD: 9.0, maxD: 16.5, prob: 0.92, countMax: 2, far: false },
-    { minD: 17.0, maxD: 27.5, prob: 0.90, countMax: 2, far: false },
+    { minD: 17.0, maxD: 27.5, prob: 0.90, countMax: 2, far: true },
     { minD: 28.0, maxD: 45.0, prob: 0.94, countMax: 2, far: true },
     { minD: 46.0, maxD: 70.0, prob: 0.92, countMax: 2, far: true },
   ];
@@ -2469,6 +2607,9 @@ export function buildFogWorld(scene: THREE.Scene, track: RallyTrack): FogWorld {
     envMapIntensity: isAutumn ? 0.22 : 0.15,
     side: THREE.DoubleSide,
   });
+  if (!isAutumn) {
+    applyVolumetricConiferShading(boughMat);
+  }
 
   // Ажурный ДВУСТОРОННИЙ depth-материал, чтобы КАЖДАЯ ветка/крона отбрасывала резкую тень на дорогу и в салон!
   const boughDepthMat = new THREE.MeshDepthMaterial({
@@ -2530,12 +2671,14 @@ export function buildFogWorld(scene: THREE.Scene, track: RallyTrack): FogWorld {
     const alpineConiferTex = createGreenSpruceBoughTexture();
     const alpineConiferMat = new THREE.MeshStandardMaterial({
       map: alpineConiferTex,
+      vertexColors: true,
       alphaTest: 0.28,
       roughness: 0.86,
       metalness: 0.01,
       envMapIntensity: 0.18,
       side: THREE.DoubleSide,
     });
+    applyVolumetricConiferShading(alpineConiferMat);
     const alpineConiferDepth = new THREE.MeshDepthMaterial({
       depthPacking: THREE.RGBADepthPacking,
       map: alpineConiferTex,
@@ -2560,17 +2703,19 @@ export function buildFogWorld(scene: THREE.Scene, track: RallyTrack): FogWorld {
       side: THREE.DoubleSide,
     });
 
-    const spruce = createReal3DSpruce();
+    const spruce = createReal3DSpruce(false);
+    const spruceFar = createReal3DSpruce(true);
     populateIM(spruce.trunkGeo, barkMat, spNear.green, true, true);
     populateIM(spruce.boughsGeo, alpineConiferMat, spNear.green, true, true, alpineConiferDepth);
-    populateIM(spruce.trunkGeo, barkMat, spFar.green, false, false);
-    populateIM(spruce.boughsGeo, alpineConiferMat, spFar.green, false, false);
+    populateIM(spruceFar.trunkGeo, barkMat, spFar.green, false, false);
+    populateIM(spruceFar.boughsGeo, alpineConiferMat, spFar.green, false, false);
 
-    const tallPine = createReal3DTallPine();
+    const tallPine = createReal3DTallPine(false);
+    const tallPineFar = createReal3DTallPine(true);
     populateIM(tallPine.trunkGeo, barkMat, tpNear.green, true, true);
     populateIM(tallPine.boughsGeo, alpineConiferMat, tpNear.green, true, true, alpineConiferDepth);
-    populateIM(tallPine.trunkGeo, barkMat, tpFar.green, false, false);
-    populateIM(tallPine.boughsGeo, alpineConiferMat, tpFar.green, false, false);
+    populateIM(tallPineFar.trunkGeo, barkMat, tpFar.green, false, false);
+    populateIM(tallPineFar.boughsGeo, alpineConiferMat, tpFar.green, false, false);
 
     const maple = createReal3DAutumnTree('maple');
     populateIM(maple.trunkGeo, barkMat, spNear.autumn, true, true);
@@ -2597,18 +2742,20 @@ export function buildFogWorld(scene: THREE.Scene, track: RallyTrack): FogWorld {
     populateIM(tallOak.trunkGeo, barkMat, tallPineFarTransforms, false, false);
     populateIM(tallOak.foliageGeo, boughMat, tallPineFarTransforms, false, false);
   } else {
-    const spruce = createReal3DSpruce();
-    // Ближние/средние ряды леса отбрасывают чёткие ажурные тени, дальние массивы заполняют горизонт без нагрузки на shadowMap!
+    const spruce = createReal3DSpruce(false);
+    const spruceFar = createReal3DSpruce(true);
+    // Ближние ряды леса используют объёмную геометрию и отбрасывают тени; дальние — лёгкий LOD!
     populateIM(spruce.trunkGeo, barkMat, spruceNearTransforms, true, true);
     populateIM(spruce.boughsGeo, boughMat, spruceNearTransforms, true, true, boughDepthMat);
-    populateIM(spruce.trunkGeo, barkMat, spruceFarTransforms, false, false);
-    populateIM(spruce.boughsGeo, boughMat, spruceFarTransforms, false, false);
+    populateIM(spruceFar.trunkGeo, barkMat, spruceFarTransforms, false, false);
+    populateIM(spruceFar.boughsGeo, boughMat, spruceFarTransforms, false, false);
 
-    const tallPine = createReal3DTallPine();
+    const tallPine = createReal3DTallPine(false);
+    const tallPineFar = createReal3DTallPine(true);
     populateIM(tallPine.trunkGeo, barkMat, tallPineNearTransforms, true, true);
     populateIM(tallPine.boughsGeo, boughMat, tallPineNearTransforms, true, true, boughDepthMat);
-    populateIM(tallPine.trunkGeo, barkMat, tallPineFarTransforms, false, false);
-    populateIM(tallPine.boughsGeo, boughMat, tallPineFarTransforms, false, false);
+    populateIM(tallPineFar.trunkGeo, barkMat, tallPineFarTransforms, false, false);
+    populateIM(tallPineFar.boughsGeo, boughMat, tallPineFarTransforms, false, false);
   }
 
   const bareShrubGeo = createWinterShrubGeometry();
@@ -2645,19 +2792,21 @@ export function buildFogWorld(scene: THREE.Scene, track: RallyTrack): FogWorld {
       const greenSpruceTex = createGreenSpruceBoughTexture();
       const greenSpruceMat = new THREE.MeshStandardMaterial({
         map: greenSpruceTex,
+        vertexColors: true,
         alphaTest: 0.28,
         roughness: 0.86,
         metalness: 0.01,
         envMapIntensity: 0.18,
         side: THREE.DoubleSide,
       });
+      applyVolumetricConiferShading(greenSpruceMat);
       const greenSpruceDepth = new THREE.MeshDepthMaterial({
         depthPacking: THREE.RGBADepthPacking,
         map: greenSpruceTex,
         alphaTest: 0.28,
         side: THREE.DoubleSide,
       });
-      const smallSpruce = createReal3DSpruce();
+      const smallSpruce = createReal3DSpruce(false);
       populateIM(smallSpruce.trunkGeo, barkMat, autumnSmallSpruceTransforms, true, true);
       populateIM(smallSpruce.boughsGeo, greenSpruceMat, autumnSmallSpruceTransforms, true, true, greenSpruceDepth);
     }

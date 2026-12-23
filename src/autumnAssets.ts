@@ -817,7 +817,9 @@ export function createAutumnBushLeafTexture(): THREE.CanvasTexture {
 }
 
 /**
- * Тёмно-зелёная хвойная лапа ели БЕЗ СНЕГА (для мелких осенних ёлочек в подлеске!).
+ * Пышная ботаническая альфа-текстура тёмно-зелёной хвойной лапы ели БЕЗ СНЕГА (512×512):
+ * - строгий отступ >= 30 px от всех краёв (никаких обрезанных прямоугольников!)
+ * - 3 слоя: густая подложка из хвои, тонкие прикрытые веточки и плотные вееры хвоинок
  */
 export function createGreenSpruceBoughTexture(): THREE.CanvasTexture {
   const size = 512;
@@ -827,54 +829,142 @@ export function createGreenSpruceBoughTexture(): THREE.CanvasTexture {
   const ctx = c.getContext('2d')!;
   ctx.clearRect(0, 0, size, size);
 
-  ctx.strokeStyle = '#332418';
-  ctx.lineWidth = 8;
-  ctx.lineCap = 'round';
-  ctx.beginPath();
-  ctx.moveTo(size * 0.5, size * 0.96);
-  ctx.lineTo(size * 0.5, size * 0.08);
-  ctx.stroke();
-
   let sRng = 88421;
   const rnd = () => {
     sRng = (Math.imul(sRng, 1664525) + 1013904223) >>> 0;
     return sRng / 4294967296;
   };
 
-  const needleColors = ['#18361c', '#1f4422', '#265028', '#142c17', '#2d592c'];
-  // Боковые веточки-лапы с густыми тёмно-зелёными хвоинками
-  for (let row = 0; row < 26; row++) {
-    const t = row / 25;
-    const y = size * (0.90 - t * 0.80);
-    const span = size * (0.43 * (1 - t * 0.65) + 0.05);
-    for (const side of [-1, 1]) {
-      const x1 = size * 0.5 + side * span;
-      const y1 = y - span * 0.34;
-      ctx.strokeStyle = '#2d2116';
-      ctx.lineWidth = Math.max(2, 5 * (1 - t * 0.6));
-      ctx.beginPath();
-      ctx.moveTo(size * 0.5, y);
-      ctx.lineTo(x1, y1);
-      ctx.stroke();
+  const clampX = (x: number) => Math.max(32, Math.min(480, x));
+  const clampY = (y: number) => Math.max(24, Math.min(494, y));
 
-      const needles = 18;
-      for (let k = 0; k < needles; k++) {
-        const f = k / (needles - 1);
-        const nx = size * 0.5 + (x1 - size * 0.5) * f;
-        const ny = y + (y1 - y) * f;
-        for (const ns of [-1, 1]) {
-          const nLen = (15 + rnd() * 14) * (1 - t * 0.35);
-          const ang = Math.atan2(y1 - y, x1 - size * 0.5) + ns * (0.55 + rnd() * 0.45);
-          ctx.strokeStyle = needleColors[Math.floor(rnd() * needleColors.length)];
-          ctx.lineWidth = 2.6 + rnd() * 1.4;
-          ctx.beginPath();
-          ctx.moveTo(nx, ny);
-          ctx.lineTo(nx + Math.cos(ang) * nLen, ny + Math.sin(ang) * nLen);
-          ctx.stroke();
+  const underPalette = ['#0c2010', '#102915', '#132f18', '#0e2414'];
+  const midPalette = ['#122c16', '#183a1d', '#1f4723', '#1b4333', '#295628'];
+  const tipPalette = ['#2d5e2b', '#386930', '#245238'];
+
+  // Вспомогательная функция рисования пушистой веточки-побега в 2 слоя (плотное ядро + рваные хвоинки)
+  const drawPlushShoot = (
+    x0: number,
+    y0: number,
+    x1: number,
+    y1: number,
+    needleLen: number,
+    steps: number,
+    isUnder: boolean,
+  ) => {
+    const cx1 = clampX(x1);
+    const cy1 = clampY(y1);
+    const dx = cx1 - x0;
+    const dy = cy1 - y0;
+    const ang = Math.atan2(dy, dx);
+
+    for (let k = 0; k <= steps; k++) {
+      const f = k / Math.max(1, steps);
+      const px = clampX(x0 + dx * f);
+      const py = clampY(y0 + dy * f);
+      const taper = 0.50 + 0.55 * Math.sin(f * Math.PI * 0.88 + 0.12);
+
+      if (isUnder) {
+        const rad = needleLen * taper * (0.58 + rnd() * 0.25);
+        ctx.fillStyle = underPalette[Math.floor(rnd() * underPalette.length)];
+        ctx.beginPath();
+        ctx.ellipse(px, py, rad * 1.15, rad * 0.72, ang + (rnd() - 0.5) * 0.35, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        for (const ns of [-1, 1] as const) {
+          // 2 перекрывающиеся хвоинки с каждой стороны для пышности без «сетки»
+          const countPerSide = 2;
+          for (let h = 0; h < countPerSide; h++) {
+            const na = ang + ns * (0.48 + rnd() * 0.52);
+            const nl = needleLen * taper * (0.68 + rnd() * 0.52);
+            const ex = clampX(px + Math.cos(na) * nl);
+            const ey = clampY(py + Math.sin(na) * nl);
+            const useTip = f > 0.74 && rnd() < 0.55;
+            const pal = useTip ? tipPalette : midPalette;
+            ctx.strokeStyle = pal[Math.floor(rnd() * pal.length)];
+            ctx.lineWidth = 2.4 + rnd() * 2.0;
+            ctx.lineCap = 'round';
+            ctx.beginPath();
+            ctx.moveTo(px, py);
+            ctx.lineTo(ex, ey);
+            ctx.stroke();
+          }
         }
       }
     }
+  };
+
+  // Генерируем 24 пары изогнутых боковых веток + вторичные разветвления в органической каплевидной огибающей
+  interface ShootDef {
+    x0: number;
+    y0: number;
+    x1: number;
+    y1: number;
+    len: number;
+    t: number;
+    isMain: boolean;
   }
+  const shoots: ShootDef[] = [];
+  for (let row = 0; row < 24; row++) {
+    const t = row / 23; // 0 = основание, 1 = верхушка
+    const y0 = 478 - t * 424;
+    // Органическая сужающаяся форма (широкая в нижней трети, плавный спад к верхушке и к самому основанию)
+    const env = Math.sin(Math.pow(t, 0.62) * Math.PI * 0.88 + 0.18) * (1 - t * 0.35);
+    const maxSpan = Math.min(182, 22 + env * 172);
+    for (const side of [-1, 1] as const) {
+      const span = maxSpan * (0.78 + rnd() * 0.28);
+      const lift = span * (0.28 + t * 0.34) + (rnd() - 0.5) * 14;
+      const x1 = clampX(256 + side * span);
+      const y1 = clampY(y0 - lift);
+      shoots.push({ x0: 256, y0, x1, y1, len: 14 + (1 - t) * 10, t, isMain: true });
+
+      if (span > 68) {
+        const mx = (256 + x1) * 0.50;
+        const my = (y0 + y1) * 0.50;
+        const subAng = Math.atan2(y1 - y0, x1 - 256) - side * (0.42 + rnd() * 0.22);
+        const subLen = span * (0.38 + rnd() * 0.16);
+        shoots.push({
+          x0: mx,
+          y0: my,
+          x1: clampX(mx + Math.cos(subAng) * subLen),
+          y1: clampY(my + Math.sin(subAng) * subLen),
+          len: 11 + (1 - t) * 6,
+          t,
+          isMain: false,
+        });
+      }
+    }
+  }
+
+  // СЛОЙ 1: густая тёмно-зелёная хвойная подложка (закрывает внутренний просвет без «москитной сетки»)
+  drawPlushShoot(256, 480, 256, 36, 20, 38, true);
+  for (const s of shoots) {
+    drawPlushShoot(s.x0, s.y0, s.x1, s.y1, s.len, s.isMain ? 16 : 9, true);
+  }
+
+  // СЛОЙ 2: тонкие тёмные древесные веточки (прикрыты хвоей сверху, не «желтят» mipmap!)
+  ctx.lineCap = 'round';
+  ctx.strokeStyle = '#261c13';
+  ctx.lineWidth = 4.6;
+  ctx.beginPath();
+  ctx.moveTo(256, 486);
+  ctx.quadraticCurveTo(254, 290, 256, 62);
+  ctx.stroke();
+  for (const s of shoots) {
+    if (!s.isMain) continue;
+    ctx.lineWidth = Math.max(1.2, 3.2 * (1 - s.t * 0.65));
+    ctx.beginPath();
+    ctx.moveTo(s.x0, s.y0);
+    ctx.lineTo(s.x1, s.y1);
+    ctx.stroke();
+  }
+
+  // СЛОЙ 3: пышные перекрывающиеся вееры хвоинок поверх веток и центральной жилки
+  for (const s of shoots) {
+    drawPlushShoot(s.x0, s.y0, s.x1, s.y1, s.len, s.isMain ? 28 : 16, false);
+  }
+  // Центральный хвойный плюмаж полностью маскирует ствол в дальних mipmap-уровнях
+  drawPlushShoot(256, 480, 256, 30, 19, 44, false);
 
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
