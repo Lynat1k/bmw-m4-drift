@@ -1044,8 +1044,9 @@ export function createCockpitRig(): CockpitRig {
   }
 
   function redrawSideWindowDrops(speedKmh: number, snowIntensity: number, snowSplash: number, dt: number) {
-    // 1) Пополнение свежими капельками тающего снега (усиливается на скорости и в сугробе)
-    const spawnRate = (22 + snowIntensity * 42 + speedKmh * 0.55 + snowSplash * 150) * dt;
+    // 1) Пополнение свежими капельками тающего снега (внутри тоннеля при snowIntensity=0 новые капли не появляются!)
+    const sidePrecipGate = THREE.MathUtils.clamp(snowIntensity * 5.0, 0, 1);
+    const spawnRate = ((22 + snowIntensity * 42 + speedKmh * 0.55) * sidePrecipGate + snowSplash * 150) * dt;
     const spawnN = Math.floor(spawnRate) + (Math.random() < spawnRate % 1 ? 1 : 0);
     for (let i = 0; i < spawnN && sideDrops.length < 480; i++) {
       sideDrops.push(spawnSideDrop(false));
@@ -1539,7 +1540,8 @@ export function createCockpitRig(): CockpitRig {
     // Оседание тающих снежинок в виде объёмных прозрачных капель-линз (как на 0:03, 0:15, 0:47, 1:07!)
     // На скорости >= 60 км/ч одновременно бежит ~32..48 изящных «головастиков» с короткими сужающимися хвостиками!
     const maxDrops = Math.round(28 + flowOn * 12 + highBoost01 * 12);
-    const flakeRate = (24 + snowIntensity * 68 + blizzardGust * 65 + speedKmh * 0.35 + snowSplash * 280) * dt;
+    const wsPrecipGate = THREE.MathUtils.clamp(snowIntensity * 5.0, 0, 1);
+    const flakeRate = ((24 + snowIntensity * 68 + blizzardGust * 65 + speedKmh * 0.35) * wsPrecipGate + snowSplash * 280) * dt;
     const flakeCount = Math.floor(flakeRate) + (Math.random() < flakeRate % 1 ? 1 : 0);
     for (let i = 0; i < flakeCount; i++) {
       const x = Math.random() * WS_W;

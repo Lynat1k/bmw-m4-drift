@@ -225,6 +225,15 @@ export class RallyAudioEngine {
   private turboAirGain: GainNode | null = null;
   private turboAirFilter: BiquadFilterNode | null = null;
 
+  // Акустика горного серпантина: эхо тоннеля, перестук деревянного моста, шум водопада, скрежет об отбойник
+  private tunnelEchoGain: GainNode | null = null;
+  private bridgeMasterGain: GainNode | null = null;
+  private bridgeLfo: OscillatorNode | null = null;
+  private waterfallGain: GainNode | null = null;
+  private barrierScrapeFilter: BiquadFilterNode | null = null;
+  private barrierScrapeGain: GainNode | null = null;
+  private lastBarrierHitTime = 0;
+
   public muted = false;
   public volMaster = 0.78;
   public volEngine = 0.72;
@@ -589,6 +598,90 @@ export class RallyAudioEngine {
     turboAirSrc.start();
     this.turboAirFilter = turboAirFilter;
     this.turboAirGain = turboAirGain;
+
+    // 2f. Стерео-реверберация (гулкое эхо) внутри скальных тоннелей от двигателя и выхлопа BMW M4
+    const tunnelEchoGain = ctx.createGain();
+    tunnelEchoGain.gain.value = 0;
+    const delayL = ctx.createDelay(0.2);
+    delayL.delayTime.value = 0.048;
+    const delayR = ctx.createDelay(0.2);
+    delayR.delayTime.value = 0.074;
+    const fbL = ctx.createGain();
+    fbL.gain.value = 0.40;
+    const fbR = ctx.createGain();
+    fbR.gain.value = 0.38;
+    const echoLp = ctx.createBiquadFilter();
+    echoLp.type = 'lowpass';
+    echoLp.frequency.value = 2300;
+    engMix.connect(echoLp);
+    echoLp.connect(delayL);
+    echoLp.connect(delayR);
+    delayL.connect(fbR).connect(delayR);
+    delayR.connect(fbL).connect(delayL);
+    delayL.connect(tunnelEchoGain);
+    delayR.connect(tunnelEchoGain);
+    tunnelEchoGain.connect(master);
+    this.tunnelEchoGain = tunnelEchoGain;
+
+    // 2g. Ритмичный перестук деревянного настила горного моста (модулируется скоростью движения!)
+    const bridgeSrc = ctx.createBufferSource();
+    bridgeSrc.buffer = crunchBuf;
+    bridgeSrc.loop = true;
+    const bridgeFlt = ctx.createBiquadFilter();
+    bridgeFlt.type = 'bandpass';
+    bridgeFlt.frequency.value = 155;
+    bridgeFlt.Q.value = 2.6;
+    const bridgePulseGain = ctx.createGain();
+    bridgePulseGain.gain.value = 0.55;
+    const bridgeLfo = ctx.createOscillator();
+    bridgeLfo.type = 'triangle';
+    bridgeLfo.frequency.value = 8;
+    const bridgeLfoDepth = ctx.createGain();
+    bridgeLfoDepth.gain.value = 0.45;
+    bridgeLfo.connect(bridgeLfoDepth).connect(bridgePulseGain.gain);
+    bridgeLfo.start();
+    const bridgeMasterGain = ctx.createGain();
+    bridgeMasterGain.gain.value = 0;
+    bridgeSrc.connect(bridgeFlt).connect(bridgePulseGain).connect(bridgeMasterGain).connect(master);
+    bridgeSrc.start();
+    this.bridgeMasterGain = bridgeMasterGain;
+    this.bridgeLfo = bridgeLfo;
+
+    // 2h. Шум падающего горного водопада
+    const wfSrc = ctx.createBufferSource();
+    wfSrc.buffer = noiseBuf;
+    wfSrc.loop = true;
+    const wfBody = ctx.createBiquadFilter();
+    wfBody.type = 'bandpass';
+    wfBody.frequency.value = 480;
+    wfBody.Q.value = 0.8;
+    const wfSpray = ctx.createBiquadFilter();
+    wfSpray.type = 'highpass';
+    wfSpray.frequency.value = 1700;
+    const wfSprayG = ctx.createGain();
+    wfSprayG.gain.value = 0.35;
+    const waterfallGain = ctx.createGain();
+    waterfallGain.gain.value = 0;
+    wfSrc.connect(wfBody).connect(waterfallGain);
+    wfSrc.connect(wfSpray).connect(wfSprayG).connect(waterfallGain);
+    waterfallGain.connect(master);
+    wfSrc.start();
+    this.waterfallGain = waterfallGain;
+
+    // 2i. Непрерывный скрежет кузова при скольжении о металлический отбойник / перила / скалу
+    const scrapeSrc = ctx.createBufferSource();
+    scrapeSrc.buffer = crunchBuf;
+    scrapeSrc.loop = true;
+    const scrapeFlt = ctx.createBiquadFilter();
+    scrapeFlt.type = 'bandpass';
+    scrapeFlt.frequency.value = 2150;
+    scrapeFlt.Q.value = 1.9;
+    const scrapeGain = ctx.createGain();
+    scrapeGain.gain.value = 0;
+    scrapeSrc.connect(scrapeFlt).connect(scrapeGain).connect(master);
+    scrapeSrc.start();
+    this.barrierScrapeFilter = scrapeFlt;
+    this.barrierScrapeGain = scrapeGain;
 
     // === 3. ЗАГРУЗКА РЕАЛЬНЫХ СЭМПЛОВ ДВОРНИКОВ (/audio/wiper.ogg) И ЖЁСТКОГО УДАРА МЕТАЛЛА (/audio/crash.ogg) ===
     if (!this.assetsLoading) {
@@ -1101,6 +1194,153 @@ export class RallyAudioEngine {
     cg.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
     clash.connect(flt).connect(cg).connect(this.masterGain);
     clash.start(now, Math.random() * 1.5, 0.14);
+  }
+
+  /** Обновляет акустику окружения горного серпантина: эхо тоннеля, перестук досок моста, шум водопада */
+  public setEnvironmentFactors(
+    tunnelFactor: number,
+    bridgeFactor: number,
+    waterfallProximity: number,
+    speedKmh: number,
+  ): void {
+    if (!this.ctx || this.muted) return;
+    const now = this.ctx.currentTime;
+    const speedMs = speedKmh / 3.6;
+
+    if (this.tunnelEchoGain) {
+      this.tunnelEchoGain.gain.setTargetAtTime(Math.max(0, Math.min(1, tunnelFactor)) * 0.62, now, 0.08);
+    }
+    if (this.bridgeMasterGain && this.bridgeLfo) {
+      const plankRate = Math.max(3.5, Math.min(48, speedMs / 0.42));
+      this.bridgeLfo.frequency.setTargetAtTime(plankRate, now, 0.06);
+      const bAmp = bridgeFactor * Math.min(1, speedKmh / 55) * 0.48;
+      this.bridgeMasterGain.gain.setTargetAtTime(bAmp, now, 0.06);
+    }
+    if (this.waterfallGain) {
+      const camMul = this.cameraMode === 'cockpit' ? 0.65 : 1.0;
+      const wAmp = waterfallProximity * 0.34 * (1 - tunnelFactor * 0.72) * camMul;
+      this.waterfallGain.gain.setTargetAtTime(wAmp, now, 0.12);
+    }
+  }
+
+  /** Удар кузова о металлический отбойник, деревянные перила моста или скалу */
+  public playBarrierHit(kind: 'metal' | 'wood' | 'rock', impulse: number, speedMs: number): void {
+    if (!this.ctx || !this.masterGain || !this.noiseBuffer || this.muted) return;
+    const now = this.ctx.currentTime;
+    if (now - this.lastBarrierHitTime < 0.11) return;
+    this.lastBarrierHitTime = now;
+
+    const inten = Math.max(0.28, Math.min(1.0, Math.max(impulse, speedMs / 28)));
+    const camMul = this.cameraMode === 'cockpit' ? 0.86 : 1.10;
+
+    if (kind === 'metal') {
+      const thud = this.ctx.createOscillator();
+      const tg = this.ctx.createGain();
+      thud.type = 'triangle';
+      thud.frequency.setValueAtTime(165, now);
+      thud.frequency.exponentialRampToValueAtTime(52, now + 0.13);
+      tg.gain.setValueAtTime(0.55 * inten * camMul, now);
+      tg.gain.exponentialRampToValueAtTime(0.001, now + 0.15);
+      thud.connect(tg).connect(this.masterGain);
+      thud.start(now);
+      thud.stop(now + 0.16);
+
+      for (const [freq, amp, dur] of [
+        [320, 0.22, 0.34],
+        [590, 0.20, 0.30],
+        [1060, 0.16, 0.24],
+        [1720, 0.11, 0.18],
+      ] as const) {
+        const m = this.ctx.createOscillator();
+        const mg = this.ctx.createGain();
+        m.type = 'sine';
+        m.frequency.setValueAtTime(freq * (0.95 + Math.random() * 0.1), now);
+        mg.gain.setValueAtTime(amp * inten * camMul, now);
+        mg.gain.exponentialRampToValueAtTime(0.0008, now + dur);
+        m.connect(mg).connect(this.masterGain);
+        m.start(now);
+        m.stop(now + dur + 0.02);
+      }
+
+      const burst = this.ctx.createBufferSource();
+      burst.buffer = this.crunchBuffer ?? this.noiseBuffer;
+      const flt = this.ctx.createBiquadFilter();
+      flt.type = 'highpass';
+      flt.frequency.value = 1350;
+      const bg = this.ctx.createGain();
+      bg.gain.setValueAtTime(0.46 * inten * camMul, now);
+      bg.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
+      burst.connect(flt).connect(bg).connect(this.masterGain);
+      burst.start(now, Math.random() * 1.4, 0.14);
+    } else if (kind === 'wood') {
+      const thud = this.ctx.createOscillator();
+      const tg = this.ctx.createGain();
+      thud.type = 'triangle';
+      thud.frequency.setValueAtTime(138, now);
+      thud.frequency.exponentialRampToValueAtTime(46, now + 0.12);
+      tg.gain.setValueAtTime(0.58 * inten * camMul, now);
+      tg.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
+      thud.connect(tg).connect(this.masterGain);
+      thud.start(now);
+      thud.stop(now + 0.15);
+
+      const knock = this.ctx.createBufferSource();
+      knock.buffer = this.crunchBuffer ?? this.noiseBuffer;
+      const flt = this.ctx.createBiquadFilter();
+      flt.type = 'bandpass';
+      flt.frequency.value = 420;
+      flt.Q.value = 3.0;
+      const kg = this.ctx.createGain();
+      kg.gain.setValueAtTime(0.52 * inten * camMul, now);
+      kg.gain.exponentialRampToValueAtTime(0.001, now + 0.10);
+      knock.connect(flt).connect(kg).connect(this.masterGain);
+      knock.start(now, Math.random() * 1.4, 0.12);
+    } else {
+      const thud = this.ctx.createOscillator();
+      const tg = this.ctx.createGain();
+      thud.type = 'triangle';
+      thud.frequency.setValueAtTime(118, now);
+      thud.frequency.exponentialRampToValueAtTime(40, now + 0.15);
+      tg.gain.setValueAtTime(0.62 * inten * camMul, now);
+      tg.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+      thud.connect(tg).connect(this.masterGain);
+      thud.start(now);
+      thud.stop(now + 0.17);
+
+      const crunch = this.ctx.createBufferSource();
+      crunch.buffer = this.crunchBuffer ?? this.noiseBuffer;
+      const flt = this.ctx.createBiquadFilter();
+      flt.type = 'bandpass';
+      flt.frequency.value = 760;
+      flt.Q.value = 1.4;
+      const cg = this.ctx.createGain();
+      cg.gain.setValueAtTime(0.54 * inten * camMul, now);
+      cg.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+      crunch.connect(flt).connect(cg).connect(this.masterGain);
+      crunch.start(now, Math.random() * 1.4, 0.18);
+    }
+  }
+
+  /** Непрерывный скрежет металла / дерева / камня при скольжении бортом вдоль барьера */
+  public updateBarrierScrape(
+    kind: 'metal' | 'wood' | 'rock' | null,
+    intensity: number,
+    speedKmh: number,
+  ): void {
+    if (!this.ctx || !this.barrierScrapeGain || !this.barrierScrapeFilter) return;
+    const now = this.ctx.currentTime;
+    if (!kind || intensity <= 0.02 || speedKmh < 4 || this.muted) {
+      this.barrierScrapeGain.gain.setTargetAtTime(0, now, 0.04);
+      return;
+    }
+    const camMul = this.cameraMode === 'cockpit' ? 0.78 : 1.05;
+    this.barrierScrapeFilter.frequency.setTargetAtTime(kind === 'metal' ? 2150 : 520, now, 0.03);
+    this.barrierScrapeFilter.Q.setTargetAtTime(kind === 'metal' ? 1.9 : 1.1, now, 0.03);
+    this.barrierScrapeGain.gain.setTargetAtTime(
+      Math.min(0.42, intensity * 0.36 * camMul),
+      now,
+      0.03,
+    );
   }
 
   /** Деликатный, тёплый, чисто-басовый «бум» глушителя BMW M4 на переключении и сбросе с высоких оборотов (без грязи и хрипа!) */
