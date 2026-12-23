@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { RallyCarPhysics } from '../src/physics.ts';
-import { RallyTrack, ROAD_HALF_WIDTH } from '../src/track.ts';
+import {
+  MOUNTAIN_GUARDRAIL_LAT,
+  RallyTrack,
+  ROAD_HALF_WIDTH,
+} from '../src/track.ts';
 
 test('car slides cleanly along metallic outer guardrail without dead-stopping', () => {
   const track = new RallyTrack('rally', 201434, 'autumn', 'mountain');
@@ -134,4 +138,80 @@ test('driving off an unguarded cliff safely respawns car on road center', () => 
   assert.equal(st.cliffRespawned, true, 'expected cliffRespawned to be true');
   assert.ok(Math.abs(st.lateralOffset) < 0.5, `expected reset to center, got lat=${st.lateralOffset}`);
   assert.ok(st.speedMs < 0.5, `expected stopped speed after respawn, got ${st.speedMs}`);
+});
+
+test('OBB guardrail collision prevents car corners from penetrating at 35° and 55° drift angles', () => {
+  const track = new RallyTrack('rally', 201434, 'autumn', 'mountain');
+  const targetSample = track.samples.find(
+    (sp) =>
+      sp.s > 260 &&
+      track.hasGuardrailAtS(sp.s) &&
+      track.getFeatureAtS(sp.s) === null &&
+      track.hasGuardrailAtS(sp.s + 22) &&
+      track.getFeatureAtS(sp.s + 22) === null,
+  );
+  assert.ok(targetSample, 'expected sample with guardrail span');
+
+  for (const yawDeg of [35, 55]) {
+    const yawRad = (yawDeg * Math.PI) / 180;
+    const physics = new RallyCarPhysics(track);
+    physics.teleport(targetSample.s, ROAD_HALF_WIDTH - 1.4);
+    const s = physics.state;
+    const heading = targetSample.heading + yawRad;
+    s.heading = heading;
+    const spd = 18;
+    // Двигаем машину наискосок прямо в правый отбойник
+    s.vx = -Math.sin(heading) * spd;
+    s.vz = Math.cos(heading) * spd;
+    s.speedMs = spd;
+    s.speedKmh = spd * 3.6;
+
+    for (let i = 0; i < 24; i++) {
+      const st = physics.step({ throttle: 0.45, brake: 0, steer: 0, handbrake: false }, 0.02);
+      const proj = st.projection;
+      const relYaw = st.heading - proj.sample.heading;
+      const carHalfLat = Math.min(
+        2.36,
+        Math.abs(Math.cos(relYaw)) * 0.98 + Math.abs(Math.sin(relYaw)) * 2.32,
+      );
+      const railLat = track.getGuardrailWallLatAtS(proj.s, st.lateralOffset) ?? MOUNTAIN_GUARDRAIL_LAT;
+      assert.ok(
+        st.lateralOffset + carHalfLat <= railLat + 0.02,
+        `yaw=${yawDeg}° step=${i}: body penetrated guardrail (center=${st.lateralOffset.toFixed(2)}, half=${carHalfLat.toFixed(2)}, rail=${railLat.toFixed(2)})`,
+      );
+    }
+  }
+});
+
+test('guardrail lead-in taper deflects shoulder-riding car smoothly inside the road', () => {
+  const track = new RallyTrack('rally', 201434, 'autumn', 'mountain');
+  const guardSpan = track.guardrails.find(
+    (g) => g.sStart > 120 && track.getFeatureAtS(g.sStart - 4.5) === null && !track.hasGuardrailAtS(g.sStart - 4.5),
+  );
+  assert.ok(guardSpan, 'expected guardrail span with open approach');
+
+  const physics = new RallyCarPhysics(track);
+  physics.teleport(guardSpan.sStart - 4.5, ROAD_HALF_WIDTH + 0.25);
+  const s = physics.state;
+  const sp = track.sampleAtS(guardSpan.sStart - 4.5);
+  const spd = 20;
+  s.heading = sp.heading;
+  s.vx = -Math.sin(sp.heading) * spd;
+  s.vz = Math.cos(sp.heading) * spd;
+  s.speedMs = spd;
+  s.speedKmh = spd * 3.6;
+
+  let enteredSpan = false;
+  for (let i = 0; i < 40; i++) {
+    const st = physics.step({ throttle: 0.2, brake: 0, steer: 0, handbrake: false }, 0.02);
+    if (st.distanceS >= guardSpan.sStart && st.distanceS <= guardSpan.sStart + 10) {
+      enteredSpan = true;
+      const railLat = track.getGuardrailWallLatAtS(st.distanceS, st.lateralOffset) ?? MOUNTAIN_GUARDRAIL_LAT;
+      assert.ok(
+        st.lateralOffset + 0.98 <= railLat + 0.02,
+        `car straddled guardrail terminal at s=${st.distanceS.toFixed(2)}: lat=${st.lateralOffset.toFixed(2)}, rail=${railLat.toFixed(2)}`,
+      );
+    }
+  }
+  assert.equal(enteredSpan, true, 'expected car to cross into guardrail span during test');
 });

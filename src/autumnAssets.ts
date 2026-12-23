@@ -1230,10 +1230,11 @@ export function createAutumnLeavesSystem(
   track: RallyTrack,
   isBlockedXZ?: (x: number, z: number) => boolean,
 ): AutumnLeavesSystem {
-  const LEAF_COUNT = 2750;
-  const GROUND_COUNT = 2180;
-  const CANOPY_COUNT = 410;
-  // Остальные 160 — спокойно парящие листья в воздухе над дорогой (без лишнего мельтешения!)
+  const isMountain = track.location === 'mountain';
+  const LEAF_COUNT = isMountain ? 380 : 2750;
+  const GROUND_COUNT = isMountain ? 260 : 2180;
+  const CANOPY_COUNT = isMountain ? 80 : 410;
+  // Остальные — спокойно парящие листья в воздухе над дорогой (без лишнего мельтешения!)
 
   // Слегка изогнутый в 3D резной лист (2×2 сегмента с естественным изгибом, чтобы ловить свет при вращении!)
   const leafGeo = new THREE.PlaneGeometry(0.25, 0.25, 2, 2);
@@ -1320,7 +1321,15 @@ export function createAutumnLeavesSystem(
       const sp = track.sampleAtS(targetS);
       let lat: number;
       const bandRoll = Math.random();
-      if (bandRoll < 0.68) {
+      if (isMountain) {
+        // На горном серпантине — лёгкая кайма у кромки скалы и асфальта, БЕЗ листьев на правом обрыве!
+        if (bandRoll < 0.58) {
+          lat = -(ROAD_HALF_WIDTH - 1.15 + Math.random() * 1.60);
+        } else {
+          lat = (Math.random() * 2 - 1) * (ROAD_HALF_WIDTH - 0.55);
+        }
+        lat = THREE.MathUtils.clamp(lat, -(ROAD_HALF_WIDTH + 0.45), +(ROAD_HALF_WIDTH + 0.35));
+      } else if (bandRoll < 0.68) {
         // Густая пышная кайма кленовых листьев прямо по краям асфальта и на самой кромке обочины (эффектно взмывает при проезде!)
         const side = Math.random() < 0.5 ? -1 : 1;
         lat = side * (ROAD_HALF_WIDTH - 1.55 + Math.random() * 3.15);

@@ -64,6 +64,10 @@ function mulberry32(seed: number): () => number {
 export const ROAD_HALF_WIDTH = 4.35; // ширина проезжей части 8.7 м
 export const SNOWBANK_MAX_LAT = 14.5; // можно заехать далеко в сугробы, но реальные деревья остановят машину раньше!
 export const SPRINT_DISTANCE = 2500;
+export const MOUNTAIN_GUARDRAIL_LAT = ROAD_HALF_WIDTH + 0.62; // внутренняя грань W-отбойника (4.97 м)
+export const MOUNTAIN_CLIFF_TOE_LAT = ROAD_HALF_WIDTH + 0.58; // подножие левой скалы (4.93 м)
+export const MOUNTAIN_BRIDGE_RAIL_LAT = ROAD_HALF_WIDTH + 0.48; // внутренняя грань перил моста (4.83 м)
+export const MOUNTAIN_TUNNEL_WALL_LAT = ROAD_HALF_WIDTH + 0.86; // внутренняя стена тоннеля (5.21 м)
 
 /**
  * Единая детерминированная функция рельефа поперечного профиля трассы:
@@ -127,33 +131,32 @@ export function evalCrossSectionHeight(
     const tunnelShift = feature?.kind === 'tunnel' && forTerrainMesh ? 0.95 : 0;
 
     if (lateralOffset < -ROAD_HALF_WIDTH) {
-      // Левая сторона: скалистая стена с объёмными выступами, рельефными террасами и уступом для горных сосен (18..30 м вверх)
+      // Левая сторона: скалистый уступ с острыми многооктавными гранями (ridged noise), контрфорсами и двумя террасами для сосен/кустов
       const d = -lateralOffset - ROAD_HALF_WIDTH;
       const dEff = Math.max(0, d - tunnelShift);
-      const rockDitch = -Math.exp(-Math.pow((dEff - 0.45) / 0.45, 2)) * 0.16;
-      const bench = -Math.exp(-Math.pow((dEff - 5.6) / 1.75, 2)) * 2.6;
+      const rockDitch = -Math.exp(-Math.pow((dEff - 0.38) / 0.36, 2)) * 0.14;
+      const bench1 = -Math.exp(-Math.pow((dEff - 4.8) / 1.55, 2)) * 1.9;
+      const bench2 = -Math.exp(-Math.pow((dEff - 10.5) / 2.2, 2)) * 2.4;
+      const r1 = 1.0 - Math.abs(Math.sin(s * 0.085 + dEff * 0.31));
+      const r2 = 1.0 - Math.abs(Math.sin(s * 0.21 - dEff * 0.58 + 1.1));
+      const r3 = 1.0 - Math.abs(Math.sin(s * 0.47 + dEff * 1.07 - 0.6));
+      const ridged = ((r1 * r1 - 0.5) * 2.6 + (r2 * r2 - 0.5) * 1.35 + (r3 - 0.5) * 0.65) * Math.min(1, dEff / 2.2);
       const buttress =
-        (Math.sin(s * 0.055) * Math.cos(dEff * 0.22) * 2.2 +
-          Math.sin(dEff * 1.05 + Math.sin(s * 0.08) * 1.5) * 0.85) *
-        Math.min(1, dEff / 2.8);
-      const rockNoise =
-        (Math.sin(s * 0.075 + dEff * 0.28) * 1.35 +
-          Math.cos(s * 0.19 - dEff * 0.52) * 0.65 +
-          Math.sin(s * 0.43 + dEff * 0.95) * 0.25) *
-        Math.min(1, dEff / 2.2);
-      const cliffRise = Math.min(30, Math.pow(Math.max(0, dEff - 0.7), 0.88) * 3.35);
-      return rockDitch + Math.max(0, cliffRise + bench) + buttress + rockNoise;
+        (1.0 - Math.abs(Math.sin(s * 0.052 + Math.cos(dEff * 0.18) * 0.8))) * 2.2 * Math.min(1, dEff / 2.6);
+      const strata = Math.sin(dEff * 1.18 + Math.sin(s * 0.09) * 1.2) * 0.55 * Math.min(1, dEff / 2.5);
+      const cliffRise = Math.min(31, Math.pow(Math.max(0, dEff - 0.65), 0.88) * 3.45);
+      return rockDitch + Math.max(0, cliffRise + bench1 + bench2) + buttress * 0.65 + ridged + strata;
     }
 
-    // Правая сторона: узкая обочина (1.85 м) и резкий горный обрыв вниз (-20..-36 м)
+    // Правая сторона: ровное гравийно-травяное плечо (1.45 м) под стойки отбойника, далее резкий лесистый обрыв вниз (-20..-38 м)
     const d = lateralOffset - ROAD_HALF_WIDTH;
     const dEff = Math.max(0, d - tunnelShift);
-    const shoulder = -Math.min(1.85, dEff) * 0.08;
+    const shoulder = -Math.min(1.45, dEff) * 0.08;
+    const a1 = 1.0 - Math.abs(Math.sin(s * 0.072 - dEff * 0.25));
+    const a2 = 1.0 - Math.abs(Math.cos(s * 0.19 + dEff * 0.49));
     const abyssNoise =
-      (Math.sin(s * 0.068 - dEff * 0.24) * 1.15 +
-        Math.cos(s * 0.17 + dEff * 0.46) * 0.55) *
-      Math.min(1, dEff / 3.0);
-    const drop = -Math.min(36, Math.pow(Math.max(0, dEff - 1.65), 0.92) * 2.85);
+      ((a1 * a1 - 0.5) * 1.9 + (a2 - 0.5) * 0.95) * Math.min(1, Math.max(0, dEff - 1.25) / 2.6);
+    const drop = -Math.min(38, Math.pow(Math.max(0, dEff - 1.45), 0.94) * 2.95);
     return shoulder + drop + abyssNoise;
   }
 
@@ -274,6 +277,32 @@ export class RallyTrack {
       if (g.sStart > s) break;
     }
     return false;
+  }
+
+  /**
+   * Возвращает поперечную координату внутренней грани металлического отбойника в точке s
+   * с учётом отогнутых торцов и плавного 5.5 м раструба захода, чтобы авто на обочине
+   * не могло проскочить за спинку отбойника и «насадиться» на его торец.
+   */
+  public getGuardrailWallLatAtS(s: number, currentLat = 0): number | null {
+    if (this.location !== 'mountain') return null;
+    for (let i = 0; i < this.guardrails.length; i++) {
+      const g = this.guardrails[i];
+      if (s >= g.sStart && s <= g.sEnd) {
+        const endDist = Math.min(s - g.sStart, g.sEnd - s);
+        const flare = endDist < 2.4 ? (1 - endDist / 2.4) * 0.18 : 0;
+        return MOUNTAIN_GUARDRAIL_LAT + flare;
+      }
+      if (s >= g.sStart - 5.5 && s < g.sStart) {
+        if (this.getFeatureAtS(s) === null && currentLat <= MOUNTAIN_GUARDRAIL_LAT + 1.45) {
+          const u = (g.sStart - s) / 5.5;
+          return MOUNTAIN_GUARDRAIL_LAT + 0.18 + u * 1.25;
+        }
+        return null;
+      }
+      if (g.sStart > s + 5.5) break;
+    }
+    return null;
   }
 
   private generate(targetLen: number, seed: number): void {
@@ -539,9 +568,9 @@ export class RallyTrack {
     // Автоматическая расстановка металлических отбойников (W-beam) вдоль края обрыва на серпантине
     if (this.location === 'mountain') {
       const guardMask = new Uint8Array(numSteps + 1);
-      const padTurn = Math.ceil(18 / this.step);
+      const padTurn = Math.ceil(20 / this.step);
       for (let i = 0; i <= numSteps; i++) {
-        if (Math.abs(rawCurv[i]) >= 0.0085) {
+        if (Math.abs(rawCurv[i]) >= 0.0058) {
           const i0 = Math.max(0, i - padTurn);
           const i1 = Math.min(numSteps, i + padTurn);
           for (let j = i0; j <= i1; j++) guardMask[j] = 1;
@@ -578,13 +607,13 @@ export class RallyTrack {
       if (inSpan) {
         rawSpans.push({ sStart: startS, sEnd: numSteps * this.step, side: 1 });
       }
-      // Сливаем короткие разрывы < 16 м (если между ними нет моста/тоннеля)
+      // Сливаем короткие разрывы < 22 м (если между ними нет моста/тоннеля)
       for (const sp of rawSpans) {
         const prev = this.guardrails[this.guardrails.length - 1];
         const hasFeatureBetween =
           prev &&
           this.features.some((f) => f.sEnd > prev.sEnd - 1 && f.sStart < sp.sStart + 1);
-        if (prev && !hasFeatureBetween && sp.sStart - prev.sEnd < 16) {
+        if (prev && !hasFeatureBetween && sp.sStart - prev.sEnd < 22) {
           prev.sEnd = sp.sEnd;
         } else if (sp.sEnd - sp.sStart >= 4) {
           this.guardrails.push({ ...sp });

@@ -1,5 +1,12 @@
 import * as THREE from 'three';
-import { RallyTrack, ROAD_HALF_WIDTH, SNOWBANK_MAX_LAT } from './track';
+import {
+  MOUNTAIN_BRIDGE_RAIL_LAT,
+  MOUNTAIN_CLIFF_TOE_LAT,
+  MOUNTAIN_TUNNEL_WALL_LAT,
+  RallyTrack,
+  ROAD_HALF_WIDTH,
+  SNOWBANK_MAX_LAT,
+} from './track';
 import type { TrackProjection } from './track';
 
 export interface CarInput {
@@ -530,18 +537,30 @@ export class RallyCarPhysics {
 
       if (this.track.location === 'mountain') {
         const feat = this.track.getFeatureAtS(proj.s);
-        const hasGuard = this.track.hasGuardrailAtS(proj.s);
-        const leftLimit: { lat: number; kind: 'wood' | 'rock' } =
+        // Точная боковая полуширина ориентированного габарита BMW M4 (OBB) относительно оси дороги
+        const relYaw = s.heading - proj.sample.heading;
+        const carHalfLat = Math.min(
+          2.36,
+          Math.abs(Math.cos(relYaw)) * 0.98 + Math.abs(Math.sin(relYaw)) * 2.32,
+        );
+        const leftWallLat =
           feat?.kind === 'bridge'
-            ? { lat: -(ROAD_HALF_WIDTH - 0.52), kind: 'wood' }
-            : { lat: -(ROAD_HALF_WIDTH - 0.32), kind: 'rock' };
+            ? MOUNTAIN_BRIDGE_RAIL_LAT
+            : feat?.kind === 'tunnel'
+              ? MOUNTAIN_TUNNEL_WALL_LAT
+              : MOUNTAIN_CLIFF_TOE_LAT;
+        const leftLimit: { lat: number; kind: 'wood' | 'rock' } = {
+          lat: Math.min(-1.15, -leftWallLat + 0.06 + carHalfLat),
+          kind: feat?.kind === 'bridge' ? 'wood' : 'rock',
+        };
+        const guardWallLat = this.track.getGuardrailWallLatAtS(proj.s, proj.lateralOffset);
         const rightLimit: { lat: number; kind: 'metal' | 'wood' | 'rock' } | null =
           feat?.kind === 'bridge'
-            ? { lat: +(ROAD_HALF_WIDTH - 0.52), kind: 'wood' }
+            ? { lat: Math.max(1.15, MOUNTAIN_BRIDGE_RAIL_LAT - 0.06 - carHalfLat), kind: 'wood' }
             : feat?.kind === 'tunnel'
-              ? { lat: +(ROAD_HALF_WIDTH - 0.32), kind: 'rock' }
-              : hasGuard
-                ? { lat: +(ROAD_HALF_WIDTH - 0.46), kind: 'metal' }
+              ? { lat: Math.max(1.15, MOUNTAIN_TUNNEL_WALL_LAT - 0.06 - carHalfLat), kind: 'rock' }
+              : guardWallLat !== null
+                ? { lat: Math.max(1.15, guardWallLat - 0.06 - carHalfLat), kind: 'metal' }
                 : null;
 
         let hitOccurred = false;
@@ -586,7 +605,7 @@ export class RallyCarPhysics {
           let diffH = proj.sample.heading - s.heading;
           while (diffH > Math.PI) diffH -= Math.PI * 2;
           while (diffH < -Math.PI) diffH += Math.PI * 2;
-          s.heading += diffH * Math.min(1, dt * 3.2);
+          s.heading += diffH * Math.min(1, dt * 3.6);
           s.yawRate *= 0.82;
 
           s.barrierHitKind = hitKind;

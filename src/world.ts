@@ -19,6 +19,7 @@ import {
 } from './mountainAssets';
 import {
   evalCrossSectionHeight,
+  MOUNTAIN_GUARDRAIL_LAT,
   RallyTrack,
   ROAD_HALF_WIDTH,
   SPRINT_DISTANCE,
@@ -1792,7 +1793,9 @@ export function buildFogWorld(scene: THREE.Scene, track: RallyTrack): FogWorld {
     ? new THREE.MeshStandardMaterial({
         map: mountainRockTex.map,
         bumpMap: mountainRockTex.bumpMap,
-        bumpScale: 0.18,
+        bumpScale: 0.14,
+        normalMap: mountainRockTex.normalMap,
+        normalScale: new THREE.Vector2(1.75, 1.75),
         roughnessMap: mountainRockTex.roughnessMap,
         vertexColors: true,
         roughness: 0.94,
@@ -1809,12 +1812,14 @@ export function buildFogWorld(scene: THREE.Scene, track: RallyTrack): FogWorld {
         envMapIntensity: isAutumn ? 0.22 : 0.10,
       });
 
-  // Материал ближних обочин (в горах — слоистая скала с шапками снега зимой; в лесу — сугробы / осенняя листва!)
+  // Материал ближних обочин (в горах — слоистая скала с normalMap, мхом/травой или шапками снега; в лесу — сугробы / осенняя листва!)
   const snowMat = isMountain && mountainRockTex
     ? new THREE.MeshStandardMaterial({
         map: mountainRockTex.map,
         bumpMap: mountainRockTex.bumpMap,
-        bumpScale: 0.18,
+        bumpScale: 0.14,
+        normalMap: mountainRockTex.normalMap,
+        normalScale: new THREE.Vector2(1.75, 1.75),
         roughnessMap: mountainRockTex.roughnessMap,
         vertexColors: true,
         roughness: 0.92,
@@ -1839,15 +1844,16 @@ export function buildFogWorld(scene: THREE.Scene, track: RallyTrack): FogWorld {
     uDeformWorldTexel: { value: snowDeform.worldSpan / snowDeform.texSize },
   };
 
-  if (isMountain && !isAutumn) {
-    // Зимой на горизонтальных уступах скалы лежит чистый горный снег (по нормали normal.y > 0.58)
-    const applyCliffSnowCap = (m: THREE.MeshStandardMaterial) => {
+  if (isMountain) {
+    // В горах: на пологих плечах и уступах лежит альпийская трава/мох (осень-лето) либо чистый горный снег (зима)
+    const applyCliffSurfaceBlend = (m: THREE.MeshStandardMaterial) => {
       m.onBeforeCompile = (shader) => {
         shader.vertexShader = shader.vertexShader
           .replace(
             '#include <common>',
             `#include <common>
             varying float vCliffNormY;
+            varying vec3 vCliffWPos;
             `,
           )
           .replace(
@@ -1855,25 +1861,58 @@ export function buildFogWorld(scene: THREE.Scene, track: RallyTrack): FogWorld {
             `#include <beginnormal_vertex>
             vCliffNormY = normalize(mat3(modelMatrix) * objectNormal).y;
             `,
+          )
+          .replace(
+            '#include <begin_vertex>',
+            `#include <begin_vertex>
+            vCliffWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
+            `,
           );
         shader.fragmentShader = shader.fragmentShader
           .replace(
             '#include <common>',
             `#include <common>
             varying float vCliffNormY;
+            varying vec3 vCliffWPos;
+            float clHash(vec2 p) {
+              return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+            }
+            float clNoise(vec2 p) {
+              vec2 i = floor(p);
+              vec2 f = fract(p);
+              f = f * f * (3.0 - 2.0 * f);
+              return mix(
+                mix(clHash(i), clHash(i + vec2(1.0, 0.0)), f.x),
+                mix(clHash(i + vec2(0.0, 1.0)), clHash(i + vec2(1.0, 1.0)), f.x),
+                f.y
+              );
+            }
+            float clFbm(vec2 p) {
+              return clNoise(p) * 0.56 + clNoise(p * 2.13 + vec2(7.3, 19.1)) * 0.30 + clNoise(p * 4.5 + vec2(2.7, 11.4)) * 0.14;
+            }
             `,
           )
           .replace(
             '#include <color_fragment>',
-            `#include <color_fragment>
-            float snowCap = smoothstep(0.56, 0.80, vCliffNormY);
-            diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.84, 0.89, 0.96), snowCap * 0.86);
+            isAutumn
+              ? `#include <color_fragment>
+            float grassMask = smoothstep(0.52, 0.78, vCliffNormY);
+            float patchN = clFbm(vCliffWPos.xz * 0.16);
+            float fineN = clNoise(vCliffWPos.xz * 0.85);
+            vec3 mossCol = vec3(0.24, 0.33, 0.16);
+            vec3 dryGrassCol = vec3(0.38, 0.39, 0.21);
+            vec3 turfCol = mix(mossCol, dryGrassCol, clamp(patchN * 0.85 + fineN * 0.25, 0.0, 1.0));
+            diffuseColor.rgb = mix(diffuseColor.rgb, turfCol, grassMask * 0.88);
+            `
+              : `#include <color_fragment>
+            float snowCap = smoothstep(0.50, 0.78, vCliffNormY);
+            diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.84, 0.89, 0.96), snowCap * 0.88);
             `,
           );
       };
     };
-    applyCliffSnowCap(snowMat);
-    applyCliffSnowCap(snowMatOuter);
+    applyCliffSurfaceBlend(snowMat);
+    applyCliffSurfaceBlend(snowMatOuter);
   } else if (!isAutumn && !isMountain) {
     snowMat.onBeforeCompile = (shader) => {
     shader.uniforms.uDeformMap = deformUniforms.uDeformMap;
@@ -2027,15 +2066,18 @@ export function buildFogWorld(scene: THREE.Scene, track: RallyTrack): FogWorld {
               prevH = hRel;
             }
             if (isMountain) {
-              uvs[uOff++] = arcDist / 7.5;
-              uvs[uOff++] = spS / 7.5;
+              // Горизонтальная ориентация пластов вдоль дороги без вертикального растяжения трещин
+              uvs[uOff++] = spS / 8.5;
+              uvs[uOff++] = arcDist / 8.5;
             } else {
               uvs[uOff++] = stepsLat[c] / 10.0;
               uvs[uOff++] = spS / 10.0;
             }
 
-            const microShade = Math.sin(spS * 0.27 + stepsLat[c] * 0.65) * 0.04;
-            const shade = THREE.MathUtils.clamp(0.80 + hRel * 0.15 + microShade, 0.72, 1.04);
+            const microShade = Math.sin(spS * 0.27 + stepsLat[c] * 0.65) * (isMountain ? 0.09 : 0.04);
+            const shade = isMountain
+              ? THREE.MathUtils.clamp(0.76 + Math.min(0.24, Math.max(-0.14, hRel * 0.08)) + microShade, 0.64, 1.04)
+              : THREE.MathUtils.clamp(0.80 + hRel * 0.15 + microShade, 0.72, 1.04);
             if (isAutumn) {
               colors[cOff++] = shade * 0.98;
               colors[cOff++] = shade * 0.93;
@@ -2133,30 +2175,58 @@ export function buildFogWorld(scene: THREE.Scene, track: RallyTrack): FogWorld {
     { minD: 46.0, maxD: 70.0, prob: 0.92, countMax: 2, far: true },
   ];
 
+  const isInMountainBridge = (sVal: number, pad: number) =>
+    isMountain && track.features.some((f) => f.kind === 'bridge' && sVal >= f.sStart - pad && sVal <= f.sEnd + pad);
+  const isInMountainTunnel = (sVal: number, pad: number) =>
+    isMountain && track.features.some((f) => f.kind === 'tunnel' && sVal >= f.sStart - pad && sVal <= f.sEnd + pad);
+
   for (let i = 3; i < n - 4; i += 2) {
     const sp = samples[i];
-    if (isMountain && inBridgeOrTunnel(sp.s, 7)) continue;
     const forestWave = 0.72 + 0.28 * Math.sin(sp.s * 0.017 + 1.2);
 
     for (const side of [-1, 1] as const) {
-      if (isMountain && side === 1) continue; // Справа на серпантине — открытый обрыв без деревьев!
+      // На мостах оставляем свободным водопад на левой скале (side === -1) и просвет вдоль перил
+      const nearBridgeLeft = isInMountainBridge(sp.s, 12) && side === -1;
+      const nearBridgeRight = isInMountainBridge(sp.s, 11) && side === 1;
+      const nearTunnel = isInMountainTunnel(sp.s, 5);
+      if (nearBridgeLeft) continue;
+
       for (let b = 0; b < forestBands.length; b++) {
         const band = forestBands[b];
-        if (isMountain && b > 2) continue; // На скале деревья на террасах и верхних уступах!
-        if (nextRand() > (isMountain ? band.prob * 0.58 : band.prob * (b === 0 ? 1.0 : forestWave + 0.22))) continue;
+        const bandProb = isMountain
+          ? (side === 1 ? Math.max(0.84, band.prob * 0.96) : band.prob * (b === 0 ? 0.80 : 0.90))
+          : band.prob * (b === 0 ? 1.0 : forestWave + 0.22);
+        if (nextRand() > bandProb) continue;
         const nInBand = band.countMax === 2 && nextRand() < 0.56 ? 2 : 1;
 
         for (let k = 0; k < nInBand; k++) {
-          const dist = ROAD_HALF_WIDTH + (isMountain ? Math.max(4.8, band.minD) : band.minD) + nextRand() * (band.maxD - band.minD);
+          let bandMinD = band.minD;
+          let bandMaxD = band.maxD;
+          if (isMountain) {
+            if (side === 1 && b === 0) {
+              // На правом обрыве деревья растут прямо из крутого склона за отбойником (отступ 3.8 м — ветки не пролезают сквозь W-балку!)
+              bandMinD = 3.8;
+              bandMaxD = 8.6;
+            } else if (side === -1 && b === 0) {
+              // На левой скале оставляем видимой голую 3D-скалу у дороги (0..4.6 м), а выше — плотный горный лес!
+              bandMinD = 4.6;
+              bandMaxD = 9.4;
+            }
+          }
+          const dist = ROAD_HALF_WIDTH + bandMinD + nextRand() * Math.max(1.0, bandMaxD - bandMinD);
+          if (nearBridgeRight && dist < ROAD_HALF_WIDTH + 4.5) continue;
+          if (nearTunnel && dist < ROAD_HALF_WIDTH + 8.5) continue;
+
           const jitterS = (nextRand() - 0.5) * 6.0;
           const lat = side * dist;
           const tx = sp.pos.x + sp.right.x * lat + sp.tangent.x * jitterS;
           const tz = sp.pos.z + sp.right.z * lat + sp.tangent.z * jitterS;
-          const ty = sp.pos.y + evalHMesh(sp.s, lat) - 0.30;
+          const ty = sp.pos.y + evalHMesh(sp.s, lat) - (isMountain ? 0.35 : 0.30);
 
           const tiltX = (nextRand() - 0.5) * 0.06;
           const tiltZ = (nextRand() - 0.5) * 0.06;
-          const farScaleBoost = band.far ? 1.18 : 1.0;
+          const ravineBoost = isMountain && side === 1 && b <= 1 ? 1.18 : 1.0;
+          const farScaleBoost = (band.far ? 1.18 : 1.0) * ravineBoost;
 
           // ~38% — высокие мачтовые сосны с толстыми стволами в коре, ~62% — пушистые ажурные ели
           if (nextRand() < 0.38) {
@@ -2176,7 +2246,7 @@ export function buildFogWorld(scene: THREE.Scene, track: RallyTrack): FogWorld {
             if (band.far) tallPineFarTransforms.push(tr);
             else tallPineNearTransforms.push(tr);
 
-            // Реальный твёрдый ствол-коллайдер для ВСЕХ деревьев в пределах 16.5 м от дороги (в горах деревья высоко на уступах скалы!)
+            // Реальный твёрдый ствол-коллайдер для ВСЕХ деревьев в пределах 16.5 м от дороги (в горах деревья за отбойником/на скале!)
             if (!isMountain && dist < ROAD_HALF_WIDTH + 16.5) {
               track.treeColliders.push({ x: tx, z: tz, radius: 0.42 * sx });
             }
@@ -2204,21 +2274,39 @@ export function buildFogWorld(scene: THREE.Scene, track: RallyTrack): FogWorld {
         }
       }
 
-      // Придорожный ломкий кустарник (в горах — на уступах левой скалы, без висящих в воздухе кустов над обрывом!)
+      // Придорожный ломкий кустарник (в горах — на уступах и у подножия левой скалы + сразу за отбойником на правой обочине!)
       if (isMountain) {
-        if (side === -1 && nextRand() < 0.42) {
-          const bDist = ROAD_HALF_WIDTH + 4.6 + nextRand() * 4.0;
-          const bLat = -bDist;
-          const bx = sp.pos.x + sp.right.x * bLat + sp.tangent.x * (nextRand() - 0.5) * 3.8;
-          const bz = sp.pos.z + sp.right.z * bLat + sp.tangent.z * (nextRand() - 0.5) * 3.8;
-          const by = sp.pos.y + evalHMesh(sp.s, bLat) - 0.14;
-          const bs = 0.68 + nextRand() * 0.72;
-          shrubStates.push({
-            x: bx, y: by, z: bz,
-            sx: bs, sy: bs * (0.80 + nextRand() * 0.40), sz: bs,
-            rx: (nextRand() - 0.5) * 0.14, ry: nextRand() * Math.PI * 2, rz: (nextRand() - 0.5) * 0.14,
-            broken: false, crushProgress: 0, bendAxisX: 0, bendAxisZ: 1,
-          });
+        if (!inBridgeOrTunnel(sp.s, 7)) {
+          if (side === -1 && nextRand() < 0.58) {
+            const inPocket = nextRand() < 0.45;
+            const bDist = inPocket
+              ? ROAD_HALF_WIDTH + 1.15 + nextRand() * 0.95
+              : ROAD_HALF_WIDTH + 4.4 + nextRand() * 8.0;
+            const bLat = -bDist;
+            const bx = sp.pos.x + sp.right.x * bLat + sp.tangent.x * (nextRand() - 0.5) * 3.8;
+            const bz = sp.pos.z + sp.right.z * bLat + sp.tangent.z * (nextRand() - 0.5) * 3.8;
+            const by = sp.pos.y + evalHMesh(sp.s, bLat) - 0.14;
+            const bs = inPocket ? 0.55 + nextRand() * 0.40 : 0.68 + nextRand() * 0.72;
+            shrubStates.push({
+              x: bx, y: by, z: bz,
+              sx: bs, sy: bs * (0.80 + nextRand() * 0.40), sz: bs,
+              rx: (nextRand() - 0.5) * 0.14, ry: nextRand() * Math.PI * 2, rz: (nextRand() - 0.5) * 0.14,
+              broken: false, crushProgress: 0, bendAxisX: 0, bendAxisZ: 1,
+            });
+          } else if (side === 1 && nextRand() < 0.52) {
+            const bDist = ROAD_HALF_WIDTH + 1.95 + nextRand() * 4.2;
+            const bLat = bDist;
+            const bx = sp.pos.x + sp.right.x * bLat + sp.tangent.x * (nextRand() - 0.5) * 3.8;
+            const bz = sp.pos.z + sp.right.z * bLat + sp.tangent.z * (nextRand() - 0.5) * 3.8;
+            const by = sp.pos.y + evalHMesh(sp.s, bLat) - 0.14;
+            const bs = 0.65 + nextRand() * 0.68;
+            shrubStates.push({
+              x: bx, y: by, z: bz,
+              sx: bs, sy: bs * (0.82 + nextRand() * 0.38), sz: bs,
+              rx: (nextRand() - 0.5) * 0.12, ry: nextRand() * Math.PI * 2, rz: (nextRand() - 0.5) * 0.12,
+              broken: false, crushProgress: 0, bendAxisX: 0, bendAxisZ: 1,
+            });
+          }
         }
       } else if (nextRand() < (isAutumn ? 0.58 : 0.72)) {
         const bDist = ROAD_HALF_WIDTH + 1.35 + nextRand() * 5.2;
@@ -2244,20 +2332,32 @@ export function buildFogWorld(scene: THREE.Scene, track: RallyTrack): FogWorld {
         });
       }
 
-      // Осенью: естественный, живой микс разного подлеска за обочиной (БЕЗ сплошной стены и БЕЗ кленовых кустов!):
+      // Осенью: естественный, живой микс разного подлеска за обочиной (в горах — на обеих сторонах вне мостов и тоннелей!):
       // 1) кусты с мелкой жёлто-зеленоватой листвой, 2) мелкие зелёные ёлочки (2.0..3.6 м), 3) уже облетевшие голые кусты!
-      if (isAutumn && !isMountain) {
-        const underCount = nextRand() < 0.72 ? 2 : 1;
+      if (isAutumn && !(isMountain && inBridgeOrTunnel(sp.s, 7))) {
+        const underCount = isMountain ? (nextRand() < 0.65 ? 2 : 1) : (nextRand() < 0.72 ? 2 : 1);
         for (let uc = 0; uc < underCount; uc++) {
-          const uDist = ROAD_HALF_WIDTH + 1.9 + Math.pow(nextRand(), 1.1) * 19.0;
+          let uDist: number;
+          if (isMountain) {
+            if (side === -1) {
+              uDist = nextRand() < 0.36
+                ? ROAD_HALF_WIDTH + 1.15 + nextRand() * 0.95
+                : ROAD_HALF_WIDTH + 4.4 + nextRand() * 15.6;
+            } else {
+              uDist = ROAD_HALF_WIDTH + 1.95 + Math.pow(nextRand(), 1.15) * 14.5;
+            }
+          } else {
+            uDist = ROAD_HALF_WIDTH + 1.9 + Math.pow(nextRand(), 1.1) * 19.0;
+          }
           const uLat = side * uDist;
           const ux = sp.pos.x + sp.right.x * uLat + sp.tangent.x * (nextRand() - 0.5) * 5.2;
           const uz = sp.pos.z + sp.right.z * uLat + sp.tangent.z * (nextRand() - 0.5) * 5.2;
-          const uy = sp.pos.y + evalH(sp.s, uLat) - 0.14;
+          const uy = (isMountain ? sp.pos.y + evalHMesh(sp.s, uLat) : sp.pos.y + evalH(sp.s, uLat)) - 0.14;
           const kindRoll = nextRand();
-          if (kindRoll < 0.45) {
+          const toeScale = isMountain && side === -1 && uDist < ROAD_HALF_WIDTH + 2.5 ? 0.68 : 1.0;
+          if (kindRoll < 0.48) {
             // Куст с мелкой жёлто-зеленоватой листвой (живой ломкий лесной кустарник 1.0..1.7 м)
-            const us = 0.95 + nextRand() * 0.85;
+            const us = (0.95 + nextRand() * 0.85) * toeScale;
             autumnLeafBushStates.push({
               x: ux,
               y: uy,
@@ -2273,9 +2373,9 @@ export function buildFogWorld(scene: THREE.Scene, track: RallyTrack): FogWorld {
               bendAxisX: 0,
               bendAxisZ: 1,
             });
-          } else if (kindRoll < 0.78) {
-            // Мелкая пушистая зелёная ёлочка-молодняк (высота ~2.2..3.8 м — отлично читается в подлеске!)
-            const spScale = 0.24 + nextRand() * 0.16;
+          } else if (kindRoll < 0.82) {
+            // Мелкая пушистая зелёная ёлочка-молодняк (высота ~2.2..3.8 м — отлично читается на склоне!)
+            const spScale = (0.24 + nextRand() * 0.18) * (isMountain ? 1.15 * toeScale : 1.0);
             autumnSmallSpruceTransforms.push({
               x: ux,
               y: uy - 0.08,
@@ -2289,7 +2389,7 @@ export function buildFogWorld(scene: THREE.Scene, track: RallyTrack): FogWorld {
             });
           } else {
             // Уже голый ломкий осенний куст-ветки
-            const bs = 0.80 + nextRand() * 0.95;
+            const bs = (0.80 + nextRand() * 0.95) * toeScale;
             autumnBareBushStates.push({
               x: ux,
               y: uy,
@@ -2306,6 +2406,44 @@ export function buildFogWorld(scene: THREE.Scene, track: RallyTrack): FogWorld {
               bendAxisZ: 1,
             });
           }
+        }
+      }
+    }
+  }
+
+  // На горном серпантине высаживаем сосны и ели прямо на скальных гребнях поверх тоннелей (как на референсах 5 и 6!)
+  if (isMountain) {
+    for (const f of track.features) {
+      if (f.kind !== 'tunnel') continue;
+      for (let s = f.sStart + 1.5; s <= f.sEnd - 1.5; s += 3.6) {
+        const sp = track.sampleAtS(s);
+        const endDist = Math.min(s - (f.sStart - 1.0), (f.sEnd + 1.0) - s);
+        const endU = THREE.MathUtils.clamp(endDist / 8.0, 0, 1);
+        const capLift = endU * endU * (3 - 2 * endU);
+        const treesPerRow = 2 + (nextRand() < 0.5 ? 1 : 0);
+        for (let k = 0; k < treesPerRow; k++) {
+          const lat = -16.5 + nextRand() * 20.5;
+          const archR = ROAD_HALF_WIDTH + 0.86 + 1.35;
+          const archY = Math.sqrt(Math.max(0, 1 - Math.min(1, Math.pow(lat / archR, 2)))) * 6.55;
+          const inlandY = lat < -7.8 ? 16.5 + ((-lat - 7.8) / 12.2) * 6.5 : 13.8 - Math.max(0, lat) * 0.48;
+          const yTop = Math.max(archY + 0.4, archY + (Math.max(archY, inlandY) - archY) * capLift) - 0.65;
+          const tx = sp.pos.x + sp.right.x * lat + sp.tangent.x * (nextRand() - 0.5) * 2.2;
+          const tz = sp.pos.z + sp.right.z * lat + sp.tangent.z * (nextRand() - 0.5) * 2.2;
+          const sy = 0.62 + nextRand() * 0.68;
+          const sx = sy * (0.86 + nextRand() * 0.24);
+          const tr: ObjTransform = {
+            x: tx,
+            y: sp.pos.y + Math.max(7.2, Math.min(19.5, yTop)),
+            z: tz,
+            sx,
+            sy,
+            sz: sx,
+            rx: (nextRand() - 0.5) * 0.06,
+            ry: nextRand() * Math.PI * 2,
+            rz: (nextRand() - 0.5) * 0.06,
+          };
+          if (nextRand() < 0.4) tallPineNearTransforms.push(tr);
+          else spruceNearTransforms.push(tr);
         }
       }
     }
@@ -2373,7 +2511,79 @@ export function buildFogWorld(scene: THREE.Scene, track: RallyTrack): FogWorld {
     return im;
   };
 
-  if (isAutumn) {
+  if (isAutumn && isMountain) {
+    // Альпийский горный серпантин (лето/осень): ~78% тёмно-зелёных горных елей и сосен + ~22% оливково-золотых лиственных деревьев!
+    const splitList = (src: ObjTransform[]) => {
+      const green: ObjTransform[] = [];
+      const autumn: ObjTransform[] = [];
+      for (let i = 0; i < src.length; i++) {
+        if (nextRand() < 0.78) green.push(src[i]);
+        else autumn.push(src[i]);
+      }
+      return { green, autumn };
+    };
+    const spNear = splitList(spruceNearTransforms);
+    const spFar = splitList(spruceFarTransforms);
+    const tpNear = splitList(tallPineNearTransforms);
+    const tpFar = splitList(tallPineFarTransforms);
+
+    const alpineConiferTex = createGreenSpruceBoughTexture();
+    const alpineConiferMat = new THREE.MeshStandardMaterial({
+      map: alpineConiferTex,
+      alphaTest: 0.28,
+      roughness: 0.86,
+      metalness: 0.01,
+      envMapIntensity: 0.18,
+      side: THREE.DoubleSide,
+    });
+    const alpineConiferDepth = new THREE.MeshDepthMaterial({
+      depthPacking: THREE.RGBADepthPacking,
+      map: alpineConiferTex,
+      alphaTest: 0.28,
+      side: THREE.DoubleSide,
+    });
+
+    const alpineDeciduousTex = createAutumnBushLeafTexture();
+    const alpineDeciduousMat = new THREE.MeshStandardMaterial({
+      map: alpineDeciduousTex,
+      vertexColors: true,
+      alphaTest: 0.30,
+      roughness: 0.80,
+      metalness: 0.01,
+      envMapIntensity: 0.20,
+      side: THREE.DoubleSide,
+    });
+    const alpineDeciduousDepth = new THREE.MeshDepthMaterial({
+      depthPacking: THREE.RGBADepthPacking,
+      map: alpineDeciduousTex,
+      alphaTest: 0.30,
+      side: THREE.DoubleSide,
+    });
+
+    const spruce = createReal3DSpruce();
+    populateIM(spruce.trunkGeo, barkMat, spNear.green, true, true);
+    populateIM(spruce.boughsGeo, alpineConiferMat, spNear.green, true, true, alpineConiferDepth);
+    populateIM(spruce.trunkGeo, barkMat, spFar.green, false, false);
+    populateIM(spruce.boughsGeo, alpineConiferMat, spFar.green, false, false);
+
+    const tallPine = createReal3DTallPine();
+    populateIM(tallPine.trunkGeo, barkMat, tpNear.green, true, true);
+    populateIM(tallPine.boughsGeo, alpineConiferMat, tpNear.green, true, true, alpineConiferDepth);
+    populateIM(tallPine.trunkGeo, barkMat, tpFar.green, false, false);
+    populateIM(tallPine.boughsGeo, alpineConiferMat, tpFar.green, false, false);
+
+    const maple = createReal3DAutumnTree('maple');
+    populateIM(maple.trunkGeo, barkMat, spNear.autumn, true, true);
+    populateIM(maple.foliageGeo, alpineDeciduousMat, spNear.autumn, true, true, alpineDeciduousDepth);
+    populateIM(maple.trunkGeo, barkMat, spFar.autumn, false, false);
+    populateIM(maple.foliageGeo, alpineDeciduousMat, spFar.autumn, false, false);
+
+    const tallOak = createReal3DAutumnTree('tallOak');
+    populateIM(tallOak.trunkGeo, barkMat, tpNear.autumn, true, true);
+    populateIM(tallOak.foliageGeo, alpineDeciduousMat, tpNear.autumn, true, true, alpineDeciduousDepth);
+    populateIM(tallOak.trunkGeo, barkMat, tpFar.autumn, false, false);
+    populateIM(tallOak.foliageGeo, alpineDeciduousMat, tpFar.autumn, false, false);
+  } else if (isAutumn) {
     // Осенний лиственный лес: пышные оранжево-красные и багряные клёны и дубы!
     const maple = createReal3DAutumnTree('maple');
     populateIM(maple.trunkGeo, barkMat, spruceNearTransforms, true, true);
@@ -2545,7 +2755,9 @@ export function buildFogWorld(scene: THREE.Scene, track: RallyTrack): FogWorld {
     if (isMountain && inBridgeOrTunnel(sp.s, 4)) continue;
     for (const side of [-1, 1] as const) {
       if (isMountain && side === 1 && track.hasGuardrailAtS(sp.s)) continue;
-      const lat = side * (ROAD_HALF_WIDTH + 0.55);
+      const lat = isMountain && side === 1
+        ? MOUNTAIN_GUARDRAIL_LAT + 0.35
+        : side * (ROAD_HALF_WIDTH + 0.55);
       const px = sp.pos.x + sp.right.x * lat;
       const py = isMountain ? sp.pos.y : sp.pos.y + evalH(sp.s, lat);
       const pz = sp.pos.z + sp.right.z * lat;
@@ -2799,7 +3011,7 @@ export function buildFogWorld(scene: THREE.Scene, track: RallyTrack): FogWorld {
       const turnRight = sp.curvature > 0;
       const outerSide = turnRight ? -1 : 1;
       const lat = isMountain
-        ? outerSide * (outerSide === 1 ? ROAD_HALF_WIDTH + 0.92 : ROAD_HALF_WIDTH + 0.75)
+        ? outerSide * (outerSide === 1 ? MOUNTAIN_GUARDRAIL_LAT + 0.35 : ROAD_HALF_WIDTH + 0.75)
         : outerSide * (ROAD_HALF_WIDTH + 1.45);
       const sx = sp.pos.x + sp.right.x * lat;
       const sz = sp.pos.z + sp.right.z * lat;
@@ -4461,6 +4673,7 @@ export function buildFogWorld(scene: THREE.Scene, track: RallyTrack): FogWorld {
       mountainStructures?.dispose();
       mountainRockTex?.map.dispose();
       mountainRockTex?.bumpMap.dispose();
+      mountainRockTex?.normalMap.dispose();
       mountainRockTex?.roughnessMap.dispose();
       autumnRain?.dispose();
       autumnLeaves?.dispose();

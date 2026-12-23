@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import {
   evalCrossSectionHeight,
+  MOUNTAIN_BRIDGE_RAIL_LAT,
+  MOUNTAIN_GUARDRAIL_LAT,
   RallyTrack,
   ROAD_HALF_WIDTH,
   Season,
@@ -32,111 +34,247 @@ function makeRng(seed: number): () => number {
   };
 }
 
-/** Процедурные PBR-текстуры слоистой горной скалы (цвет + рельеф + шероховатость) */
+/** Процедурные PBR-текстуры трещиноватой альпийской скалы на бесшовном Voronoi + fBm (цвет + bump + Sobel normalMap + шероховатость) */
 export function createMountainRockTextures(season: Season): {
   map: THREE.CanvasTexture;
   bumpMap: THREE.CanvasTexture;
+  normalMap: THREE.CanvasTexture;
   roughnessMap: THREE.CanvasTexture;
 } {
-  const size = 1024;
+  const size = 512;
   const isWinter = season === 'winter';
+  const seedBase = isWinter ? 4019 : 7123;
+
+  const hash2 = (ix: number, iy: number, seed: number): number => {
+    let n = Math.imul(ix, 374761393) + Math.imul(iy, 668265263) + Math.imul(seed, 1442695041);
+    n = Math.imul(n ^ (n >>> 13), 1274126177);
+    return ((n ^ (n >>> 16)) >>> 0) / 4294967296;
+  };
+
+  const smooth = (t: number): number => t * t * (3 - 2 * t);
+  const smoothstep = (e0: number, e1: number, x: number): number => {
+    const t = Math.max(0, Math.min(1, (x - e0) / (e1 - e0)));
+    return t * t * (3 - 2 * t);
+  };
+
+  const pNoise = (u: number, v: number, period: number, seed: number): number => {
+    const x = u * period;
+    const y = v * period;
+    const ix = Math.floor(x);
+    const iy = Math.floor(y);
+    const fx = smooth(x - ix);
+    const fy = smooth(y - iy);
+    const x0 = ((ix % period) + period) % period;
+    const x1 = (x0 + 1) % period;
+    const y0 = ((iy % period) + period) % period;
+    const y1 = (y0 + 1) % period;
+    const a = hash2(x0, y0, seed);
+    const b = hash2(x1, y0, seed);
+    const c = hash2(x0, y1, seed);
+    const d = hash2(x1, y1, seed);
+    return a + (b - a) * fx + (c - a) * fy + (a - b - c + d) * fx * fy;
+  };
+
+  const fbm = (u: number, v: number, seed: number): number =>
+    pNoise(u, v, 8, seed) * 0.52 +
+    pNoise(u, v, 16, seed + 17) * 0.30 +
+    pNoise(u, v, 32, seed + 41) * 0.18;
+
+  const voronoiRock = (
+    u: number,
+    v: number,
+    cellsX: number,
+    cellsY: number,
+    seed: number,
+  ): { edge: number; cellId: number; f1: number } => {
+    const gx = u * cellsX;
+    const gy = v * cellsY;
+    const ix = Math.floor(gx);
+    const iy = Math.floor(gy);
+    const fx = gx - ix;
+    const fy = gy - iy;
+    let d1 = 99.0;
+    let d2 = 99.0;
+    let bestId = 0;
+    for (let dy = -1; dy <= 1; dy++) {
+      const cy = (((iy + dy) % cellsY) + cellsY) % cellsY;
+      for (let dx = -1; dx <= 1; dx++) {
+        const cx = (((ix + dx) % cellsX) + cellsX) % cellsX;
+        const jx = 0.14 + hash2(cx, cy, seed) * 0.72;
+        const jy = 0.14 + hash2(cx, cy, seed + 97) * 0.72;
+        const px = dx + jx - fx;
+        const py = dy + jy - fy;
+        const d = Math.hypot(px, py);
+        if (d < d1) {
+          d2 = d1;
+          d1 = d;
+          bestId = hash2(cx, cy, seed + 211);
+        } else if (d < d2) {
+          d2 = d;
+        }
+      }
+    }
+    return { edge: d2 - d1, cellId: bestId, f1: d1 };
+  };
 
   const c = document.createElement('canvas');
   c.width = size;
   c.height = size;
   const ctx = c.getContext('2d')!;
+  const cImg = ctx.createImageData(size, size);
+  const cd = cImg.data;
 
   const b = document.createElement('canvas');
   b.width = size;
   b.height = size;
   const btx = b.getContext('2d')!;
+  const bImg = btx.createImageData(size, size);
+  const bd = bImg.data;
 
   const r = document.createElement('canvas');
   r.width = size;
   r.height = size;
   const rtx = r.getContext('2d')!;
+  const rImg = rtx.createImageData(size, size);
+  const rd = rImg.data;
 
-  ctx.fillStyle = isWinter ? '#4c5561' : '#5c5850';
-  ctx.fillRect(0, 0, size, size);
-  btx.fillStyle = '#808080';
-  btx.fillRect(0, 0, size, size);
-  rtx.fillStyle = '#e0e0e0';
-  rtx.fillRect(0, 0, size, size);
+  const hBuf = new Float32Array(size * size);
 
-  const rng = makeRng(isWinter ? 4019 : 7123);
+  for (let y = 0; y < size; y++) {
+    const v = y / size;
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      const idx = y * size + x;
+      const off = idx * 4;
 
-  // Слоистые горизонтально-диагональные пласты гранита/сланца
-  for (let i = 0; i < 68; i++) {
-    const y = (i / 68) * size;
-    const h = 8 + rng() * 28;
-    const shade = Math.round((isWinter ? 62 : 70) + (rng() - 0.5) * 48);
-    const tintR = isWinter ? shade - 4 : shade + 8;
-    const tintG = isWinter ? shade + 1 : shade + 3;
-    const tintB = isWinter ? shade + 12 : shade - 5;
-    ctx.fillStyle = `rgba(${Math.max(24, tintR)}, ${Math.max(24, tintG)}, ${Math.max(28, tintB)}, ${0.28 + rng() * 0.42})`;
-    ctx.beginPath();
-    ctx.moveTo(0, y);
-    for (let x = 0; x <= size; x += 64) {
-      ctx.lineTo(x, y + Math.sin(x * 0.015 + i * 0.7) * 9 + (rng() - 0.5) * 8);
+      // Многооктавное искажение координат для рваных природных трещин (никаких прямых линий!)
+      const n1 = fbm(u, v, seedBase);
+      const n2 = fbm(u + 0.37, v + 0.61, seedBase + 101);
+      const nFine = pNoise(u, v, 64, seedBase + 307);
+      const wu = u + (n1 - 0.5) * 0.085;
+      const wv = v + (n2 - 0.5) * 0.085;
+
+      // Слоистые каменные плиты (немного вытянуты по горизонтали) + вторичная сетка сколов
+      const vCoarse = voronoiRock(wu, wv, 6, 8, seedBase + 11);
+      const vMed = voronoiRock(wu + 0.19, wv + 0.43, 14, 18, seedBase + 53);
+
+      const cEdge = smoothstep(0.0, 0.095, vCoarse.edge);
+      const mEdge = smoothstep(0.0, 0.075, vMed.edge);
+      const crevice = Math.min(1.0, cEdge * 0.65 + 0.35) * Math.min(1.0, mEdge * 0.52 + 0.48);
+
+      // Слоистая горизонтально-диагональная осадочная структура
+      const strataArg = (v * 9.0 + u * 1.4 + n1 * 1.65) * Math.PI * 2;
+      const strata = Math.sin(strataArg) * 0.5 + 0.5;
+      const stepStrata = smoothstep(0.18, 0.82, strata);
+
+      const h = THREE.MathUtils.clamp(
+        0.52 +
+          (vCoarse.cellId - 0.5) * 0.28 +
+          (vMed.cellId - 0.5) * 0.14 +
+          (stepStrata - 0.5) * 0.14 +
+          (n1 - 0.5) * 0.22 +
+          (nFine - 0.5) * 0.10 -
+          (1.0 - cEdge) * 0.36 -
+          (1.0 - mEdge) * 0.18,
+        0.02,
+        0.98,
+      );
+      hBuf[idx] = h;
+
+      // Натуральная альпийская палитра гранита/известняка (без чёрной сетки!)
+      const plateVar = vCoarse.cellId;
+      const warmVar = (vMed.cellId - 0.5) * 18 + (n2 - 0.5) * 20;
+      const grain = (nFine - 0.5) * 20;
+      let rr: number;
+      let gg: number;
+      let bb: number;
+      if (isWinter) {
+        rr = 98 + plateVar * 44 + warmVar * 0.4 + stepStrata * 10 + grain;
+        gg = 106 + plateVar * 44 + warmVar * 0.45 + stepStrata * 11 + grain;
+        bb = 116 + plateVar * 46 + warmVar * 0.6 + stepStrata * 13 + grain;
+        // Лёгкий морозный иней на выступающих кромках
+        const frost = smoothstep(0.68, 0.90, h) * smoothstep(0.42, 0.82, n2);
+        rr += (214 - rr) * frost * 0.52;
+        gg += (226 - gg) * frost * 0.52;
+        bb += (240 - bb) * frost * 0.52;
+      } else {
+        rr = 122 + plateVar * 44 + warmVar * 0.95 + stepStrata * 12 + grain;
+        gg = 118 + plateVar * 40 + warmVar * 0.72 + stepStrata * 10 + grain;
+        bb = 108 + plateVar * 37 + warmVar * 0.42 + stepStrata * 8 + grain;
+        // Альпийский мох в укрытых трещинах и влажных карманах
+        const moss = (1.0 - crevice) * smoothstep(0.45, 0.78, n2) * 0.78;
+        rr += (74 - rr) * moss;
+        gg += (94 - gg) * moss;
+        bb += (48 - bb) * moss;
+      }
+
+      // Мягкое естественное затенение (AO) в углублениях и трещинах породы
+      const ao = 0.34 + 0.66 * crevice;
+      cd[off] = Math.max(20, Math.min(248, Math.round(rr * ao)));
+      cd[off + 1] = Math.max(20, Math.min(248, Math.round(gg * ao)));
+      cd[off + 2] = Math.max(20, Math.min(248, Math.round(bb * ao)));
+      cd[off + 3] = 255;
+
+      const bv = Math.round(h * 255);
+      bd[off] = bv;
+      bd[off + 1] = bv;
+      bd[off + 2] = bv;
+      bd[off + 3] = 255;
+
+      const rv = Math.round(THREE.MathUtils.clamp(212 + (1.0 - h) * 32 + (nFine - 0.5) * 26, 170, 250));
+      rd[off] = rv;
+      rd[off + 1] = rv;
+      rd[off + 2] = rv;
+      rd[off + 3] = 255;
     }
-    ctx.lineTo(size, y + h);
-    ctx.lineTo(0, y + h);
-    ctx.closePath();
-    ctx.fill();
-
-    const bVal = Math.round(90 + rng() * 110);
-    btx.fillStyle = `rgba(${bVal},${bVal},${bVal},0.35)`;
-    btx.fillRect(0, y, size, h * 0.85);
   }
 
-  // Трещины, сколы и прожилки (ледяной иней зимой / мох в тёплом варианте)
-  for (let i = 0; i < 320; i++) {
-    const x = rng() * size;
-    const y = rng() * size;
-    const len = 35 + rng() * 140;
-    const ang = (rng() - 0.5) * 0.85 + (rng() < 0.25 ? Math.PI * 0.5 : 0);
-    const x2 = x + Math.cos(ang) * len;
-    const y2 = y + Math.sin(ang) * len;
+  ctx.putImageData(cImg, 0, 0);
+  btx.putImageData(bImg, 0, 0);
+  rtx.putImageData(rImg, 0, 0);
 
-    ctx.strokeStyle =
-      rng() < 0.72
-        ? 'rgba(20, 22, 26, 0.45)'
-        : isWinter
-          ? 'rgba(205, 222, 240, 0.28)'
-          : 'rgba(84, 96, 52, 0.28)';
-    ctx.lineWidth = 1.2 + rng() * 3.0;
-    ctx.beginPath();
-    ctx.moveTo(x, y);
-    ctx.lineTo((x + x2) * 0.5 + (rng() - 0.5) * 14, (y + y2) * 0.5 + (rng() - 0.5) * 14);
-    ctx.lineTo(x2, y2);
-    ctx.stroke();
-
-    btx.strokeStyle = 'rgba(22, 22, 22, 0.55)';
-    btx.lineWidth = 2.0 + rng() * 2.5;
-    btx.beginPath();
-    btx.moveTo(x, y);
-    btx.lineTo(x2, y2);
-    btx.stroke();
+  // Бесшовная касательная карта нормалей (Sobel) по буферу высот
+  const nCanvas = document.createElement('canvas');
+  nCanvas.width = size;
+  nCanvas.height = size;
+  const ntx = nCanvas.getContext('2d')!;
+  const nImg = ntx.createImageData(size, size);
+  const nd = nImg.data;
+  const strength = 4.2;
+  for (let y = 0; y < size; y++) {
+    const ym = ((y - 1 + size) % size) * size;
+    const yc = y * size;
+    const yp = ((y + 1) % size) * size;
+    for (let x = 0; x < size; x++) {
+      const xm = (x - 1 + size) % size;
+      const xp = (x + 1) % size;
+      const tl = hBuf[ym + xm];
+      const tc = hBuf[ym + x];
+      const tr = hBuf[ym + xp];
+      const ml = hBuf[yc + xm];
+      const mr = hBuf[yc + xp];
+      const bl = hBuf[yp + xm];
+      const bc = hBuf[yp + x];
+      const br = hBuf[yp + xp];
+      const gx = (tr + 2 * mr + br - (tl + 2 * ml + bl)) * strength;
+      const gy = (bl + 2 * bc + br - (tl + 2 * tc + tr)) * strength;
+      const gz = 1.0;
+      const invL = 1.0 / Math.hypot(gx, gy, gz);
+      const off = (yc + x) * 4;
+      nd[off] = Math.round((-gx * invL * 0.5 + 0.5) * 255);
+      nd[off + 1] = Math.round((-gy * invL * 0.5 + 0.5) * 255);
+      nd[off + 2] = Math.round((gz * invL * 0.5 + 0.5) * 255);
+      nd[off + 3] = 255;
+    }
   }
-
-  // Мелкое зерно породы
-  for (let i = 0; i < 4500; i++) {
-    const x = rng() * size;
-    const y = rng() * size;
-    const s = 1 + rng() * 3.2;
-    const lit = rng() < 0.5 ? 255 : 15;
-    ctx.fillStyle = `rgba(${lit},${lit},${lit},0.055)`;
-    ctx.fillRect(x, y, s, s);
-    rtx.fillStyle = `rgba(${Math.round(180 + rng() * 70)},${Math.round(180 + rng() * 70)},${Math.round(180 + rng() * 70)},0.16)`;
-    rtx.fillRect(x, y, s * 1.4, s * 1.4);
-  }
+  ntx.putImageData(nImg, 0, 0);
 
   const setup = (canvas: HTMLCanvasElement, isColor: boolean) => {
     const tex = new THREE.CanvasTexture(canvas);
     tex.wrapS = THREE.RepeatWrapping;
     tex.wrapT = THREE.RepeatWrapping;
     tex.repeat.set(3, 3);
-    tex.anisotropy = 4;
+    tex.anisotropy = 8;
     if (isColor) tex.colorSpace = THREE.SRGBColorSpace;
     return tex;
   };
@@ -144,8 +282,87 @@ export function createMountainRockTextures(season: Season): {
   return {
     map: setup(c, true),
     bumpMap: setup(b, false),
+    normalMap: setup(nCanvas, false),
     roughnessMap: setup(r, false),
   };
+}
+
+/** Создаёт угловатую фасеточную геометрию скальной породы с плоскими гранями сколов и AO в вершинах */
+function createCraggyRockGeometry(seed: number, isWinter: boolean): THREE.BufferGeometry {
+  const rng = makeRng(seed);
+  const raw = new THREE.IcosahedronGeometry(1.0, 2);
+  const pos = raw.getAttribute('position') as THREE.BufferAttribute;
+
+  // 5 случайных плоскостей скола формируют резкие альпийские грани вместо круглого «картофеля»
+  const planes: Array<{ x: number; y: number; z: number; freq: number; phase: number; amp: number }> = [];
+  for (let i = 0; i < 5; i++) {
+    const theta = rng() * Math.PI * 2;
+    const phi = Math.acos(2 * rng() - 1);
+    planes.push({
+      x: Math.sin(phi) * Math.cos(theta),
+      y: Math.cos(phi),
+      z: Math.sin(phi) * Math.sin(theta),
+      freq: 1.5 + rng() * 2.2,
+      phase: rng() * Math.PI * 2,
+      amp: 0.14 + rng() * 0.14,
+    });
+  }
+
+  for (let i = 0; i < pos.count; i++) {
+    let x = pos.getX(i);
+    let y = pos.getY(i);
+    let z = pos.getZ(i);
+    const len = Math.hypot(x, y, z) || 1;
+    const nx = x / len;
+    const ny = y / len;
+    const nz = z / len;
+
+    let disp = 1.0;
+    for (let p = 0; p < planes.length; p++) {
+      const pl = planes[p];
+      const dot = nx * pl.x + ny * pl.y + nz * pl.z;
+      const ridge = 1.0 - Math.abs(Math.sin(dot * pl.freq + pl.phase));
+      disp += (ridge - 0.55) * pl.amp;
+      if (dot > 0.62) {
+        // Лёгкий плоский скол породы
+        disp *= 0.86 + (dot - 0.62) * 0.12;
+      }
+    }
+    // Слоистые горизонтальные ступени гранита
+    const strata = Math.sin(ny * 7.2 + seed * 0.13) * 0.055;
+    x = nx * (disp + strata);
+    y = ny * (disp * 0.92);
+    z = nz * (disp + strata);
+    pos.setXYZ(i, x, y, z);
+  }
+
+  const geo = raw.toNonIndexed();
+  raw.dispose();
+  geo.computeVertexNormals();
+
+  // Вершинное затемнение снизу и лёгкий снег/мох на верхних гранях (светлые тона, т.к. умножаются на rockTex.map!)
+  const gp = geo.getAttribute('position') as THREE.BufferAttribute;
+  const gn = geo.getAttribute('normal') as THREE.BufferAttribute;
+  const colors = new Float32Array(gp.count * 3);
+  const cRock = new THREE.Color(isWinter ? 0xf2f6fa : 0xf2eee6);
+  const cCrevice = new THREE.Color(isWinter ? 0xaab4c2 : 0xb4ada2);
+  const cTop = new THREE.Color(isWinter ? 0xffffff : 0x7a9454);
+  const tmp = new THREE.Color();
+  for (let i = 0; i < gp.count; i++) {
+    const ny = gn.getY(i);
+    const py = gp.getY(i);
+    const ao = THREE.MathUtils.clamp((py + 0.95) / 1.55, 0.35, 1.0);
+    tmp.copy(cCrevice).lerp(cRock, ao);
+    const topBlend = THREE.MathUtils.smoothstep(ny, isWinter ? 0.50 : 0.58, isWinter ? 0.80 : 0.86);
+    if (topBlend > 0.01) {
+      tmp.lerp(cTop, topBlend * (isWinter ? 0.85 : 0.62));
+    }
+    colors[i * 3] = tmp.r;
+    colors[i * 3 + 1] = tmp.g;
+    colors[i * 3 + 2] = tmp.b;
+  }
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  return geo;
 }
 
 /** Текстура старого тёмного бруса и досок деревянного горного моста */
@@ -225,13 +442,24 @@ function buildDistantMountainRing(isWinter: boolean): THREE.Group {
   const group = new THREE.Group();
   group.name = 'distant_mountain_ring';
 
-  const makeRidge = (radius: number, segs: number, baseY: number, minH: number, maxH: number, seed: number, fogTint: number) => {
+  const makeRidge = (
+    radius: number,
+    segs: number,
+    baseY: number,
+    minH: number,
+    maxH: number,
+    seed: number,
+    fogTint: number,
+    withForestBand: boolean,
+  ) => {
     const rng = makeRng(seed);
     const pos: number[] = [];
     const col: number[] = [];
     const idx: number[] = [];
-    const cBase = new THREE.Color(isWinter ? 0x3b4858 : 0x45505e).lerp(new THREE.Color(fogTint), 0.38);
-    const cPeak = new THREE.Color(isWinter ? 0xe6eff7 : 0x717d8c).lerp(new THREE.Color(fogTint), 0.25);
+    const cFog = new THREE.Color(fogTint);
+    const cForestLow = new THREE.Color(isWinter ? 0x2d3b49 : 0x2b3e2e).lerp(cFog, withForestBand ? 0.28 : 0.44);
+    const cForestMid = new THREE.Color(isWinter ? 0x455365 : 0x46583e).lerp(cFog, withForestBand ? 0.24 : 0.40);
+    const cPeak = new THREE.Color(isWinter ? 0xe8f0f8 : 0x8a8f96).lerp(cFog, withForestBand ? 0.16 : 0.34);
 
     for (let i = 0; i <= segs; i++) {
       const ang = (i / segs) * Math.PI * 2;
@@ -244,23 +472,31 @@ function buildDistantMountainRing(isWinter: boolean): THREE.Group {
         0.12 * Math.sin(ang * 23.0 + rng() * 0.4);
       const peakH = minH + THREE.MathUtils.clamp(ridgeWave, 0, 1) * (maxH - minH);
       const rVar = radius + (Math.sin(ang * 11.0 + seed) * 14);
+      const rMid = rVar - 9;
 
-      // Нижний край хребта
+      // Нижний край хребта (лесное подножие долины)
       pos.push(ca * (rVar - 18), baseY, sa * (rVar - 18));
-      col.push(cBase.r, cBase.g, cBase.b);
+      col.push(cForestLow.r, cForestLow.g, cForestLow.b);
 
-      // Верхний зубчатый гребень
+      // Средний пояс (верхняя граница горного леса, ~55% высоты)
+      pos.push(ca * rMid, baseY + peakH * 0.56, sa * rMid);
+      col.push(cForestMid.r, cForestMid.g, cForestMid.b);
+
+      // Верхний скалистый/снежный зубчатый гребень
       const uSnow = THREE.MathUtils.clamp((peakH - minH) / (maxH - minH), 0, 1);
-      const pc = cBase.clone().lerp(cPeak, isWinter ? 0.45 + uSnow * 0.55 : 0.35 + uSnow * 0.45);
+      const pc = cForestMid.clone().lerp(cPeak, isWinter ? 0.55 + uSnow * 0.45 : 0.48 + uSnow * 0.52);
       pos.push(ca * rVar, baseY + peakH, sa * rVar);
       col.push(pc.r, pc.g, pc.b);
 
       if (i < segs) {
-        const v0 = i * 2;
+        const v0 = i * 3;
         const v1 = v0 + 1;
         const v2 = v0 + 2;
         const v3 = v0 + 3;
-        idx.push(v0, v2, v1, v1, v2, v3);
+        const v4 = v0 + 4;
+        const v5 = v0 + 5;
+        idx.push(v0, v3, v1, v1, v3, v4);
+        idx.push(v1, v4, v2, v2, v4, v5);
       }
     }
 
@@ -275,15 +511,15 @@ function buildDistantMountainRing(isWinter: boolean): THREE.Group {
       roughness: 0.96,
       metalness: 0.0,
       side: THREE.DoubleSide,
-      envMapIntensity: 0.15,
+      envMapIntensity: 0.14,
     });
     const mesh = new THREE.Mesh(geo, mat);
     mesh.frustumCulled = false;
     return mesh;
   };
 
-  group.add(makeRidge(180, 72, -32, 34, 88, 1201, isWinter ? 0x9fb2c4 : 0x8f8a84));
-  group.add(makeRidge(255, 72, -36, 52, 118, 2407, isWinter ? 0xb4c4d4 : 0x9e9790));
+  group.add(makeRidge(180, 72, -32, 34, 88, 1201, isWinter ? 0x9fb2c4 : 0x8f8a84, true));
+  group.add(makeRidge(255, 72, -36, 52, 118, 2407, isWinter ? 0xb4c4d4 : 0x9e9790, false));
   return group;
 }
 
@@ -293,6 +529,7 @@ export function buildMountainStructures(
   sharedRockTex?: {
     map: THREE.CanvasTexture;
     bumpMap: THREE.CanvasTexture;
+    normalMap: THREE.CanvasTexture;
     roughnessMap: THREE.CanvasTexture;
   },
 ): MountainStructuresController {
@@ -306,7 +543,7 @@ export function buildMountainStructures(
   const woodTex = createWeatheredWoodTexture(isWinter);
   const mistTex = createWaterfallMistTexture();
   if (ownsRockTex) {
-    disposables.push(rockTex.map, rockTex.bumpMap, rockTex.roughnessMap);
+    disposables.push(rockTex.map, rockTex.bumpMap, rockTex.normalMap, rockTex.roughnessMap);
   }
   disposables.push(woodTex.map, woodTex.bumpMap, mistTex);
 
@@ -332,8 +569,10 @@ export function buildMountainStructures(
     map: rockTex.map,
     bumpMap: rockTex.bumpMap,
     bumpScale: 0.16,
+    normalMap: rockTex.normalMap,
+    normalScale: new THREE.Vector2(1.4, 1.4),
     roughnessMap: rockTex.roughnessMap,
-    color: isWinter ? 0x5c6672 : 0x625d55,
+    color: isWinter ? 0x5c6672 : 0x6c665b,
     roughness: 0.92,
     metalness: 0.03,
     side: THREE.DoubleSide,
@@ -343,10 +582,23 @@ export function buildMountainStructures(
     map: rockTex.map,
     bumpMap: rockTex.bumpMap,
     bumpScale: 0.14,
-    color: isWinter ? 0x68727e : 0x6d675d,
-    roughness: 0.88,
-    metalness: 0.04,
-    envMapIntensity: 0.25,
+    normalMap: rockTex.normalMap,
+    normalScale: new THREE.Vector2(1.6, 1.6),
+    color: isWinter ? 0x6e7886 : 0x7a7368,
+    roughness: 0.89,
+    metalness: 0.03,
+    envMapIntensity: 0.24,
+  });
+  const cragRockMat = new THREE.MeshStandardMaterial({
+    map: rockTex.map,
+    normalMap: rockTex.normalMap,
+    normalScale: new THREE.Vector2(1.5, 1.5),
+    roughnessMap: rockTex.roughnessMap,
+    vertexColors: true,
+    flatShading: true,
+    roughness: 0.92,
+    metalness: 0.02,
+    envMapIntensity: 0.22,
   });
   const guardrailSteelMat = new THREE.MeshStandardMaterial({
     color: 0xc4ccd4,
@@ -390,6 +642,7 @@ export function buildMountainStructures(
     timberDarkMat,
     tunnelRockMat,
     portalStoneMat,
+    cragRockMat,
     guardrailSteelMat,
     postSteelMat,
     reflRedMat,
@@ -461,6 +714,9 @@ export function buildMountainStructures(
   const bridgeRailMatrices: THREE.Matrix4[] = [];
   const trestleMatrices: THREE.Matrix4[] = [];
   const boulderMatrices: THREE.Matrix4[] = [];
+  const cragMatricesA: THREE.Matrix4[] = [];
+  const cragMatricesB: THREE.Matrix4[] = [];
+  const talusMatrices: THREE.Matrix4[] = [];
   const tunnelLampPositions: THREE.Vector3[] = [];
   const tunnelLampMatrices: THREE.Matrix4[] = [];
   const guardPostMatrices: THREE.Matrix4[] = [];
@@ -496,7 +752,7 @@ export function buildMountainStructures(
     for (let s = s0; s <= s1; s += railStep) {
       const sp = track.sampleAtS(s);
       for (const side of [-1, 1] as const) {
-        const lat = side * (ROAD_HALF_WIDTH + 0.34);
+        const lat = side * MOUNTAIN_BRIDGE_RAIL_LAT;
         const px = sp.pos.x + sp.right.x * lat;
         const pz = sp.pos.z + sp.right.z * lat;
         // Стойка перил
@@ -742,7 +998,46 @@ export function buildMountainStructures(
       portal.receiveShadow = true;
       group.add(portal);
 
-      // Убираем парящие «бусы» из валунов; оставляем естественный массив скалы над порталом (capMesh) и каменное кольцо арки!
+      // Убираем парящие «бусы» из валунов; встраиваем крупные 3D-скальные глыбы по внешним флангам и над сводом портала!
+      for (let k = 0; k < 10; k++) {
+        let lat: number;
+        let yOff: number;
+        let sx: number;
+        let sy: number;
+        let sz: number;
+        if (k < 4) {
+          // Левый скальный контрфорс
+          lat = -(halfSpan + 2.4 + rng() * 3.8);
+          yOff = 1.6 + k * 2.8 + rng() * 1.4;
+          sx = 2.0 + rng() * 1.6;
+          sy = 2.2 + rng() * 2.2;
+          sz = 2.0 + rng() * 1.8;
+        } else if (k < 8) {
+          // Гребень над аркой тоннеля (естественный вырез в скале!)
+          lat = -4.2 + (k - 4) * 2.9 + (rng() - 0.5) * 0.9;
+          yOff = wallH + 2.4 + (1 - Math.abs(lat) / 6.5) * 2.2 + rng() * 1.3;
+          sx = 2.1 + rng() * 1.5;
+          sy = 1.6 + rng() * 1.7;
+          sz = 1.9 + rng() * 1.8;
+        } else {
+          // Правая внешняя опора портала (в стороне от проезжей части!)
+          lat = halfSpan + 1.9 + rng() * 2.1;
+          yOff = 1.0 + (k - 8) * 2.6 + rng() * 0.9;
+          sx = 1.6 + rng() * 1.1;
+          sy = 2.0 + rng() * 1.8;
+          sz = 1.8 + rng() * 1.5;
+        }
+        const along = (ps === feat.sStart ? -0.4 : 0.4) + (rng() - 0.5) * 1.4;
+        dummy.position.set(
+          sp.pos.x + sp.right.x * lat + sp.tangent.x * along,
+          sp.pos.y + yOff,
+          sp.pos.z + sp.right.z * lat + sp.tangent.z * along,
+        );
+        dummy.rotation.set((rng() - 0.5) * 0.6, -sp.heading + rng() * Math.PI * 2, (rng() - 0.5) * 0.45);
+        dummy.scale.set(sx, sy, sz);
+        dummy.updateMatrix();
+        (k % 2 === 0 ? cragMatricesA : cragMatricesB).push(dummy.matrix.clone());
+      }
     }
 
     // Тёплые натриевые лампы под сводом тоннеля каждые 14 м (горят и днём, и ночью!)
@@ -755,6 +1050,73 @@ export function buildMountainStructures(
       dummy.scale.set(1, 1, 1);
       dummy.updateMatrix();
       tunnelLampMatrices.push(dummy.matrix.clone());
+    }
+  }
+
+  // 3б) РЕАЛЬНЫЕ 3D-СКАЛЬНЫЕ ВЫСТУПЫ, КАРНИЗЫ И ОСЫПЬ ВДОЛЬ ЛЕВОЙ СТЕНЫ ГОРЫ
+  const inBridgeSpan = (s: number, pad: number) =>
+    track.features.some((f) => f.kind === 'bridge' && s >= f.sStart - pad && s <= f.sEnd + pad);
+  const inTunnelSpan = (s: number, pad: number) =>
+    track.features.some((f) => f.kind === 'tunnel' && s >= f.sStart - pad && s <= f.sEnd + pad);
+
+  for (let s = 8; s < track.totalLength - 8; s += 3.4) {
+    if (inBridgeSpan(s, 10) || inTunnelSpan(s, 2)) continue;
+    const sp = track.sampleAtS(s);
+    const feat = track.getFeatureAtS(s);
+
+    // Ярус 1: массивные заземлённые вертикальные контрфорсы прямо в основании стены скалы (перекрываются без «парящих» зазоров!)
+    {
+      const sx = 1.35 + rng() * 1.15;
+      const sy = 2.6 + rng() * 3.4;
+      const sz = 3.2 + rng() * 3.4;
+      const safeLat = -(ROAD_HALF_WIDTH + 1.12 + sx * 0.92 + rng() * 0.65);
+      const hSurf = evalCrossSectionHeight(s, safeLat, track.season, 'mountain', feat, true);
+      const along = (rng() - 0.5) * 2.4;
+      dummy.position.set(
+        sp.pos.x + sp.right.x * safeLat + sp.tangent.x * along,
+        sp.pos.y + hSurf * 0.62 + sy * 0.12 - 0.35,
+        sp.pos.z + sp.right.z * safeLat + sp.tangent.z * along,
+      );
+      dummy.rotation.set((rng() - 0.5) * 0.32, -sp.heading + (rng() - 0.5) * 0.9, (rng() - 0.5) * 0.25);
+      dummy.scale.set(sx, sy, sz);
+      dummy.updateMatrix();
+      (Math.floor(s) % 2 === 0 ? cragMatricesA : cragMatricesB).push(dummy.matrix.clone());
+    }
+
+    // Ярус 2: крупные скальные выступы выше по склону
+    if (rng() < 0.55) {
+      const sx = 1.8 + rng() * 1.2;
+      const sy = 2.4 + rng() * 1.8;
+      const sz = 2.8 + rng() * 2.0;
+      const lat2 = -(ROAD_HALF_WIDTH + 4.2 + rng() * 3.6);
+      const hSurf2 = evalCrossSectionHeight(s, lat2, track.season, 'mountain', feat, true);
+      const along = (rng() - 0.5) * 3.0;
+      dummy.position.set(
+        sp.pos.x + sp.right.x * lat2 + sp.tangent.x * along,
+        sp.pos.y + hSurf2 - sy * 0.32,
+        sp.pos.z + sp.right.z * lat2 + sp.tangent.z * along,
+      );
+      dummy.rotation.set((rng() - 0.5) * 0.38, -sp.heading + (rng() - 0.5) * 1.4, (rng() - 0.5) * 0.28);
+      dummy.scale.set(sx, sy, sz);
+      dummy.updateMatrix();
+      (Math.floor(s) % 2 === 0 ? cragMatricesB : cragMatricesA).push(dummy.matrix.clone());
+    }
+
+    // Мелкие угловатые камни-осыпь у подножия левой скалы в кювете
+    if (rng() < 0.36) {
+      const ts = 0.28 + rng() * 0.27;
+      const tLat = -(ROAD_HALF_WIDTH + 0.98 + rng() * 0.55);
+      const th = evalCrossSectionHeight(s, tLat, track.season, 'mountain', feat, true);
+      const along = (rng() - 0.5) * 3.2;
+      dummy.position.set(
+        sp.pos.x + sp.right.x * tLat + sp.tangent.x * along,
+        sp.pos.y + th + ts * 0.12,
+        sp.pos.z + sp.right.z * tLat + sp.tangent.z * along,
+      );
+      dummy.rotation.set(rng() * 3.1, rng() * 6.2, rng() * 3.1);
+      dummy.scale.set(ts * (0.9 + rng() * 0.5), ts * (0.55 + rng() * 0.45), ts * (0.9 + rng() * 0.5));
+      dummy.updateMatrix();
+      talusMatrices.push(dummy.matrix.clone());
     }
   }
 
@@ -778,10 +1140,10 @@ export function buildMountainStructures(
     for (let s = span.sStart; s <= span.sEnd + 0.01; s += segStep) {
       const cs = Math.min(span.sEnd, s);
       const sp = track.sampleAtS(cs);
-      const baseLat = ROAD_HALF_WIDTH + 0.44;
-      // Слегка отогнутый наружу конец отбойника на начале и конце секции
+      const baseLat = MOUNTAIN_GUARDRAIL_LAT;
+      // Слегка отогнутый наружу конец отбойника на начале и конце секции (синхронно с физикой!)
       const endDist = Math.min(cs - span.sStart, span.sEnd - cs);
-      const flare = endDist < 2.2 ? (1 - endDist / 2.2) * 0.16 : 0;
+      const flare = endDist < 2.4 ? (1 - endDist / 2.4) * 0.18 : 0;
 
       for (let pi = 0; pi < pCount; pi++) {
         const lat = baseLat + wProfile[pi][0] + flare;
@@ -804,19 +1166,19 @@ export function buildMountainStructures(
     }
     gVertOffset += row * pCount;
 
-    // Стальные стойки каждые 2.5 м и красные светоотражатели каждые 5 м
+    // Стальные стойки каждые 2.5 м (углублены на 0.24 м в грунтовую обочину!) и красные светоотражатели каждые 5 м
     let pIdx = 0;
     for (let s = span.sStart; s <= span.sEnd; s += 2.5) {
       const sp = track.sampleAtS(s);
-      const lat = ROAD_HALF_WIDTH + 0.50;
-      dummy.position.set(sp.pos.x + sp.right.x * lat, sp.pos.y + 0.36, sp.pos.z + sp.right.z * lat);
+      const lat = MOUNTAIN_GUARDRAIL_LAT + 0.08;
+      dummy.position.set(sp.pos.x + sp.right.x * lat, sp.pos.y + 0.28, sp.pos.z + sp.right.z * lat);
       dummy.rotation.set(0, -sp.heading, 0);
       dummy.scale.set(1, 1, 1);
       dummy.updateMatrix();
       guardPostMatrices.push(dummy.matrix.clone());
 
       if (pIdx % 2 === 0) {
-        const rLat = ROAD_HALF_WIDTH + 0.37;
+        const rLat = MOUNTAIN_GUARDRAIL_LAT - 0.05;
         dummy.position.set(sp.pos.x + sp.right.x * rLat, sp.pos.y + 0.60, sp.pos.z + sp.right.z * rLat);
         dummy.rotation.set(0, -sp.heading, 0);
         dummy.scale.set(1, 1, 1);
@@ -857,12 +1219,17 @@ export function buildMountainStructures(
     group.add(im);
   };
 
-  addIM(new THREE.BoxGeometry(ROAD_HALF_WIDTH * 2 + 0.72, 0.14, 0.39), woodMat, plankMatrices, true, true);
+  addIM(new THREE.BoxGeometry(ROAD_HALF_WIDTH * 2 + 1.04, 0.14, 0.39), woodMat, plankMatrices, true, true);
   addIM(new THREE.BoxGeometry(0.14, 1.12, 0.14), timberDarkMat, bridgePostMatrices, true, true);
   addIM(new THREE.BoxGeometry(0.12, 0.11, 2.48), woodMat, bridgeRailMatrices, true, true);
   addIM(new THREE.BoxGeometry(0.32, 11.2, 0.32), timberDarkMat, trestleMatrices, true, true);
   addIM(new THREE.DodecahedronGeometry(1.0, 1), boulderMat, boulderMatrices, true, true);
-  addIM(new THREE.BoxGeometry(0.09, 0.88, 0.12), postSteelMat, guardPostMatrices, true, true);
+  const cragGeoA = createCraggyRockGeometry(track.seed ^ 0x1337, isWinter);
+  const cragGeoB = createCraggyRockGeometry(track.seed ^ 0x7331, isWinter);
+  addIM(cragGeoA, cragRockMat, cragMatricesA, true, true);
+  addIM(cragGeoB, cragRockMat, cragMatricesB, true, true);
+  addIM(cragGeoA, cragRockMat, talusMatrices, true, true);
+  addIM(new THREE.BoxGeometry(0.09, 1.04, 0.12), postSteelMat, guardPostMatrices, true, true);
   addIM(new THREE.BoxGeometry(0.06, 0.09, 0.14), reflRedMat, guardReflMatrices, false, false);
 
   // Светильники на сводах тоннелей
