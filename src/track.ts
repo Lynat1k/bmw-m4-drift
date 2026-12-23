@@ -1,6 +1,19 @@
 import * as THREE from 'three';
 
 export type Season = 'winter' | 'autumn';
+export type TrackLocation = 'forest' | 'mountain';
+
+export interface MountainFeatureSpan {
+  kind: 'bridge' | 'tunnel';
+  sStart: number;
+  sEnd: number;
+}
+
+export interface GuardrailSpan {
+  sStart: number;
+  sEnd: number;
+  side: 1;
+}
 
 export interface TrackSample {
   s: number;
@@ -57,9 +70,79 @@ export const SPRINT_DISTANCE = 2500;
  * используется одновременно для генерации 3D-ландшафта дороги/обочин И для физики подвески/крена машины!
  * Возвращает относительную высоту над центром дороги (м).
  */
-export function evalCrossSectionHeight(s: number, lateralOffset: number, season: Season = 'winter'): number {
+export function evalCrossSectionHeight(
+  s: number,
+  lateralOffset: number,
+  season: Season = 'winter',
+  location: TrackLocation = 'forest',
+  feature: MountainFeatureSpan | null = null,
+  forTerrainMesh = false,
+): number {
   const absLat = Math.abs(lateralOffset);
   const side = lateralOffset >= 0 ? 1 : -1;
+
+  if (location === 'mountain') {
+    if (feature?.kind === 'bridge') {
+      if (!forTerrainMesh && absLat <= ROAD_HALF_WIDTH + 0.45) {
+        // Ровный деревянный настил моста с едва ощутимым шагом досок под колёсами
+        return 0.03 + Math.sin(s * 14.0) * 0.0035;
+      }
+      if (forTerrainMesh) {
+        const spanLen = feature.sEnd - feature.sStart;
+        const uGorge = Math.max(0, Math.min(1, (s - (feature.sStart - 8)) / (spanLen + 16)));
+        const gorgeBell = Math.pow(Math.sin(uGorge * Math.PI), 1.35);
+        // Под мостом (и справа в ущелье) вырезаем глубокий овраг для ручья, а слева оставляем скалу под водопад!
+        if (lateralOffset < -(ROAD_HALF_WIDTH + 2.2)) {
+          const dCliff = -lateralOffset - ROAD_HALF_WIDTH;
+          const rockNoise =
+            Math.sin(s * 0.09 + dCliff * 0.25) * 1.4 +
+            Math.cos(s * 0.21 - dCliff * 0.45) * 0.65;
+          return Math.min(30, Math.pow(Math.max(0, dCliff - 0.8), 0.88) * 3.15) + rockNoise;
+        }
+        const sideDrop =
+          lateralOffset > ROAD_HALF_WIDTH
+            ? -Math.min(28, Math.pow(Math.max(0, lateralOffset - ROAD_HALF_WIDTH - 1.2), 0.92) * 2.4)
+            : 0;
+        const bedNoise = Math.sin(s * 0.28 + lateralOffset * 0.55) * 0.35;
+        return -11.0 * gorgeBell + sideDrop * 0.55 + bedNoise;
+      }
+    }
+
+    if (absLat <= ROAD_HALF_WIDTH) {
+      const u = absLat / ROAD_HALF_WIDTH;
+      const crown = (1 - u * u) * 0.042;
+      const waveAmp = season === 'autumn' ? 0.010 : 0.018;
+      const wave = Math.sin(s * 0.09 + lateralOffset * 0.32) * waveAmp;
+      return crown + wave;
+    }
+
+    const tunnelShift = feature?.kind === 'tunnel' && forTerrainMesh ? 0.95 : 0;
+
+    if (lateralOffset < -ROAD_HALF_WIDTH) {
+      // Левая сторона: крутая скала с каменными уступами (18..30 м вверх)
+      const d = -lateralOffset - ROAD_HALF_WIDTH;
+      const dEff = Math.max(0, d - tunnelShift);
+      const rockDitch = -Math.exp(-Math.pow((dEff - 0.45) / 0.45, 2)) * 0.16;
+      const rockNoise =
+        (Math.sin(s * 0.075 + dEff * 0.28) * 1.35 +
+          Math.cos(s * 0.19 - dEff * 0.52) * 0.65 +
+          Math.sin(s * 0.43 + dEff * 0.95) * 0.25) *
+        Math.min(1, dEff / 2.2);
+      const cliffRise = Math.min(30, Math.pow(Math.max(0, dEff - 0.7), 0.88) * 3.15);
+      return rockDitch + cliffRise + rockNoise;
+    }
+
+    // Правая сторона: узкая обочина (1.85 м) и резкий горный обрыв вниз (-20..-36 м)
+    const d = lateralOffset - ROAD_HALF_WIDTH;
+    const dEff = Math.max(0, d - tunnelShift);
+    const shoulder = -Math.min(1.85, dEff) * 0.08;
+    const abyssNoise =
+      (Math.sin(s * 0.068 - dEff * 0.24) * 1.15 +
+        Math.cos(s * 0.17 + dEff * 0.46) * 0.55) *
+      Math.min(1, dEff / 3.0);
+    const drop = -Math.min(36, Math.pow(Math.max(0, dEff - 1.65), 0.92) * 2.85);
+    return shoulder + drop + abyssNoise;
+  }
 
   if (season === 'autumn') {
     // Осенний мокрый лесной асфальт: аккуратный профиль полотна с небольшим уклоном стока воды и лёгкими колейными волнами
@@ -117,8 +200,17 @@ export function evalCrossSectionHeight(s: number, lateralOffset: number, season:
 }
 
 /** Глубина рыхлого снега (0 = накатанная дорога, 0..1 = рыхлая обочина и глубокий сугроб; учитывает ширину авто!) */
-export function evalSnowDepth(lateralOffset: number): number {
+export function evalSnowDepth(
+  lateralOffset: number,
+  season: Season = 'winter',
+  location: TrackLocation = 'forest',
+): number {
   const absLat = Math.abs(lateralOffset);
+  if (location === 'mountain') {
+    if (season === 'autumn') return 0;
+    if (absLat <= ROAD_HALF_WIDTH - 0.45) return 0;
+    return Math.min(0.34, ((absLat - (ROAD_HALF_WIDTH - 0.45)) / 1.45) * 0.34);
+  }
   if (absLat <= ROAD_HALF_WIDTH - 0.85) return 0;
   if (absLat <= ROAD_HALF_WIDTH + 0.15) {
     return ((absLat - (ROAD_HALF_WIDTH - 0.85)) / 1.0) * 0.32;
@@ -129,19 +221,46 @@ export function evalSnowDepth(lateralOffset: number): number {
 export class RallyTrack {
   public readonly samples: TrackSample[] = [];
   public readonly treeColliders: TreeCollider[] = [];
+  public readonly features: MountainFeatureSpan[] = [];
+  public readonly guardrails: GuardrailSpan[] = [];
   public readonly step = 2.0; // 2 метра между узлами
   public readonly totalLength: number;
   public readonly seed: number;
   public readonly mode: 'sprint' | 'rally';
   public readonly season: Season;
+  public readonly location: TrackLocation;
 
-  constructor(mode: 'sprint' | 'rally', seed = 201434, season: Season = 'winter') {
+  constructor(
+    mode: 'sprint' | 'rally',
+    seed = 201434,
+    season: Season = 'winter',
+    location: TrackLocation = 'forest',
+  ) {
     this.mode = mode;
     this.seed = seed;
     this.season = season;
+    this.location = location;
     const targetLen = mode === 'sprint' ? SPRINT_DISTANCE + 360 : 8400;
     this.generate(targetLen, seed);
     this.totalLength = this.samples[this.samples.length - 1].s;
+  }
+
+  public getFeatureAtS(s: number): MountainFeatureSpan | null {
+    for (let i = 0; i < this.features.length; i++) {
+      const f = this.features[i];
+      if (s >= f.sStart && s <= f.sEnd) return f;
+      if (f.sStart > s) break;
+    }
+    return null;
+  }
+
+  public hasGuardrailAtS(s: number): boolean {
+    for (let i = 0; i < this.guardrails.length; i++) {
+      const g = this.guardrails[i];
+      if (s >= g.sStart && s <= g.sEnd) return true;
+      if (g.sStart > s) break;
+    }
+    return false;
   }
 
   private generate(targetLen: number, seed: number): void {
@@ -158,40 +277,88 @@ export class RallyTrack {
     // Стартовый разгонный участок 85 м — прямой, чтобы красиво войти в ритм
     let cursor = 85;
     let lastDir = rand() < 0.5 ? 1 : -1;
+    let estHeading = 0;
 
-    while (cursor < targetLen - 160) {
-      // Короткий или средний прямик между поворотами
-      const straightLen = 35 + rand() * 75;
-      cursor += straightLen;
-      if (cursor >= targetLen - 160) break;
+    if (this.location === 'mountain') {
+      while (cursor < targetLen - 180) {
+        // Короткий/средний перегон между затяжными серпантинными дугами и шпильками
+        const straightLen = 40 + rand() * 45;
+        cursor += straightLen;
+        if (cursor >= targetLen - 180) break;
 
-      // Чередуем направление (иногда делаем S-связку, иногда двойной поворот в ту же сторону)
-      const dir = rand() < 0.78 ? -lastDir : lastDir;
-      lastDir = dir;
+        // Строго ограничиваем увод курса вокруг +Z (±1.88 рад), чтобы трасса НИКОГДА не пересекала сама себя!
+        let dir: number;
+        if (estHeading > 1.10) dir = -1;
+        else if (estHeading < -1.10) dir = 1;
+        else dir = rand() < 0.80 ? -lastDir : lastDir;
+        lastDir = dir;
 
-      const roll = rand();
-      let len: number;
-      let peak: number;
-      if (roll < 0.30) {
-        // Быстрая пологая дуга (100–125 км/ч)
-        len = 95 + rand() * 65;
-        peak = 0.0065 + rand() * 0.0045;
-      } else if (roll < 0.65) {
-        // Средний раллийный поворот (75–95 км/ч)
-        len = 75 + rand() * 55;
-        peak = 0.0115 + rand() * 0.0065;
-      } else if (roll < 0.90) {
-        // Крутой поворот под занос (50–70 км/ч)
-        len = 62 + rand() * 38;
-        peak = 0.0185 + rand() * 0.0085;
-      } else {
-        // Коварная шпилька в тумане (35–50 км/ч)
-        len = 56 + rand() * 24;
-        peak = 0.028 + rand() * 0.009;
+        const roll = rand();
+        let len: number;
+        let peak: number;
+        if (roll < 0.45) {
+          // Затяжная дуга для долгого управляемого дрифта (2-3 передача)
+          len = 110 + rand() * 65;
+          peak = 0.012 + rand() * 0.008;
+        } else if (roll < 0.85) {
+          // Широкая горная шпилька
+          len = 72 + rand() * 28;
+          peak = 0.022 + rand() * 0.008;
+        } else {
+          // Быстрый переклад между связками
+          len = 65 + rand() * 35;
+          peak = 0.010 + rand() * 0.006;
+        }
+
+        // Гарантируем |estHeading + dir * 0.5 * peak * len| <= 1.88
+        const maxDelta = 1.88 - Math.sign(dir) * estHeading;
+        if (maxDelta <= 0.15) {
+          dir = -dir;
+          lastDir = dir;
+        }
+        const safeDelta = Math.max(0.2, 1.88 - dir * estHeading);
+        const maxPeak = (2 * safeDelta) / len;
+        peak = Math.min(peak, maxPeak);
+
+        segs.push({ sStart: cursor, sEnd: cursor + len, peakCurvature: dir * peak });
+        estHeading += dir * 0.5 * peak * len;
+        cursor += len;
       }
+    } else {
+      while (cursor < targetLen - 160) {
+        // Короткий или средний прямик между поворотами
+        const straightLen = 35 + rand() * 75;
+        cursor += straightLen;
+        if (cursor >= targetLen - 160) break;
 
-      segs.push({ sStart: cursor, sEnd: cursor + len, peakCurvature: dir * peak });
-      cursor += len;
+        // Чередуем направление (иногда делаем S-связку, иногда двойной поворот в ту же сторону)
+        const dir = rand() < 0.78 ? -lastDir : lastDir;
+        lastDir = dir;
+
+        const roll = rand();
+        let len: number;
+        let peak: number;
+        if (roll < 0.30) {
+          // Быстрая пологая дуга (100–125 км/ч)
+          len = 95 + rand() * 65;
+          peak = 0.0065 + rand() * 0.0045;
+        } else if (roll < 0.65) {
+          // Средний раллийный поворот (75–95 км/ч)
+          len = 75 + rand() * 55;
+          peak = 0.0115 + rand() * 0.0065;
+        } else if (roll < 0.90) {
+          // Крутой поворот под занос (50–70 км/ч)
+          len = 62 + rand() * 38;
+          peak = 0.0185 + rand() * 0.0085;
+        } else {
+          // Коварная шпилька в тумане (35–50 км/ч)
+          len = 56 + rand() * 24;
+          peak = 0.028 + rand() * 0.009;
+        }
+
+        segs.push({ sStart: cursor, sEnd: cursor + len, peakCurvature: dir * peak });
+        cursor += len;
+      }
     }
 
     // Интегрируем курс, позицию (x, y, z) и плавные перепады высот
@@ -240,11 +407,98 @@ export class RallyTrack {
       }
     }
 
+    // Для горного серпантина планируем непересекающиеся деревянные мосты (с водопадами) и скальные тоннели
+    if (this.location === 'mountain') {
+      const maxAbsCurv = (s0: number, s1: number): number => {
+        const i0 = Math.max(0, Math.floor(s0 / this.step));
+        const i1 = Math.min(numSteps, Math.ceil(s1 / this.step));
+        let m = 0;
+        for (let i = i0; i <= i1; i++) {
+          const a = Math.abs(rawCurv[i]);
+          if (a > m) m = a;
+        }
+        return m;
+      };
+      const overlapsBlocked = (s0: number, s1: number): boolean => {
+        if (s0 < 160 || s1 > targetLen - 180) return true;
+        // Запрещаем попадание на финишную арку спринта [2420, 2570]
+        if (s0 <= 2570 && s1 >= 2420) return true;
+        for (const f of this.features) {
+          if (s0 < f.sEnd + 65 && s1 > f.sStart - 65) return true;
+        }
+        return false;
+      };
+
+      let fCursor = 210 + rand() * 90;
+      let nextKind: 'bridge' | 'tunnel' = 'bridge';
+      while (fCursor < targetLen - 250) {
+        const desiredLen =
+          nextKind === 'bridge'
+            ? 38 + Math.round(rand() * 10)
+            : 58 + Math.round(rand() * 24);
+        const curvLimit = nextKind === 'bridge' ? 0.011 : 0.015;
+        let placed = false;
+        // Ищем ближайшее плавное окно в радиусе +260 м (сначала строгое, затем чуть более гибкое для гарантии количества!)
+        for (let attempt = 0; attempt < 2 && !placed; attempt++) {
+          const lim = attempt === 0 ? curvLimit : curvLimit + 0.008;
+          for (let offset = 0; offset <= 260; offset += 10) {
+            const s0 = fCursor + offset;
+            const s1 = s0 + desiredLen;
+            if (overlapsBlocked(s0, s1)) continue;
+            if (maxAbsCurv(s0, s1) <= lim) {
+              this.features.push({ kind: nextKind, sStart: s0, sEnd: s1 });
+              fCursor = s1 + (nextKind === 'bridge' ? 320 : 280) + rand() * 140;
+              nextKind = nextKind === 'bridge' ? 'tunnel' : 'bridge';
+              placed = true;
+              break;
+            }
+          }
+        }
+        if (!placed) {
+          fCursor += 180;
+          nextKind = nextKind === 'bridge' ? 'tunnel' : 'bridge';
+        }
+      }
+      this.features.sort((a, b) => a.sStart - b.sStart);
+    }
+
+    const evalHeightMountain = (s: number): number => {
+      const ramp = Math.min(1, s / 60);
+      return (
+        (Math.sin(s * 0.0032 + phase1) * 11.5 +
+          Math.sin(s * 0.0086 + phase2) * 4.6 +
+          Math.cos(s * 0.019 + phase3) * 1.2) *
+        ramp
+      );
+    };
+
+    const evalFinalHeight = (s: number): number => {
+      if (this.location !== 'mountain') return evalHeight(s);
+      // Плавно выравниваем продольный уклон на деревянных мостах через овраги
+      for (const f of this.features) {
+        if (f.kind !== 'bridge') continue;
+        const pad = 14;
+        if (s >= f.sStart - pad && s <= f.sEnd + pad) {
+          const mid = (f.sStart + f.sEnd) * 0.5;
+          const flatY = evalHeightMountain(mid);
+          const rawY = evalHeightMountain(s);
+          if (s >= f.sStart && s <= f.sEnd) return flatY;
+          const t =
+            s < f.sStart
+              ? (s - (f.sStart - pad)) / pad
+              : ((f.sEnd + pad) - s) / pad;
+          const blend = t * t * (3 - 2 * t);
+          return rawY + (flatY - rawY) * blend;
+        }
+      }
+      return evalHeightMountain(s);
+    };
+
     for (let i = 0; i <= numSteps; i++) {
       const s = i * this.step;
       const k = rawCurv[i];
-      const y = evalHeight(s);
-      const yNext = evalHeight(s + this.step);
+      const y = evalFinalHeight(s);
+      const yNext = evalFinalHeight(s + this.step);
       const slope = (yNext - y) / this.step;
 
       const fx = -Math.sin(heading);
@@ -267,6 +521,62 @@ export class RallyTrack {
       x += -Math.sin(hMid) * this.step;
       z += Math.cos(hMid) * this.step;
       heading += k * this.step;
+    }
+
+    // Автоматическая расстановка металлических отбойников (W-beam) вдоль края обрыва на серпантине
+    if (this.location === 'mountain') {
+      const guardMask = new Uint8Array(numSteps + 1);
+      const padTurn = Math.ceil(18 / this.step);
+      for (let i = 0; i <= numSteps; i++) {
+        if (Math.abs(rawCurv[i]) >= 0.0085) {
+          const i0 = Math.max(0, i - padTurn);
+          const i1 = Math.min(numSteps, i + padTurn);
+          for (let j = i0; j <= i1; j++) guardMask[j] = 1;
+        }
+      }
+      // Подходы к порталам мостов и тоннелей (16 м до и после)
+      for (const f of this.features) {
+        const b0 = Math.max(0, Math.floor((f.sStart - 16) / this.step));
+        const b1 = Math.min(numSteps, Math.ceil(f.sStart / this.step));
+        for (let j = b0; j <= b1; j++) guardMask[j] = 1;
+        const a0 = Math.max(0, Math.floor(f.sEnd / this.step));
+        const a1 = Math.min(numSteps, Math.ceil((f.sEnd + 16) / this.step));
+        for (let j = a0; j <= a1; j++) guardMask[j] = 1;
+      }
+      // Вычитаем внутренность мостов и тоннелей (у них свои деревянные перила / каменные стены)
+      for (const f of this.features) {
+        const i0 = Math.max(0, Math.floor((f.sStart + 0.5) / this.step));
+        const i1 = Math.min(numSteps, Math.ceil((f.sEnd - 0.5) / this.step));
+        for (let j = i0; j <= i1; j++) guardMask[j] = 0;
+      }
+
+      const rawSpans: GuardrailSpan[] = [];
+      let inSpan = false;
+      let startS = 0;
+      for (let i = 0; i <= numSteps; i++) {
+        if (guardMask[i] && !inSpan) {
+          inSpan = true;
+          startS = i * this.step;
+        } else if (!guardMask[i] && inSpan) {
+          inSpan = false;
+          rawSpans.push({ sStart: startS, sEnd: (i - 1) * this.step, side: 1 });
+        }
+      }
+      if (inSpan) {
+        rawSpans.push({ sStart: startS, sEnd: numSteps * this.step, side: 1 });
+      }
+      // Сливаем короткие разрывы < 16 м (если между ними нет моста/тоннеля)
+      for (const sp of rawSpans) {
+        const prev = this.guardrails[this.guardrails.length - 1];
+        const hasFeatureBetween =
+          prev &&
+          this.features.some((f) => f.sEnd > prev.sEnd - 1 && f.sStart < sp.sStart + 1);
+        if (prev && !hasFeatureBetween && sp.sStart - prev.sEnd < 16) {
+          prev.sEnd = sp.sEnd;
+        } else if (sp.sEnd - sp.sStart >= 4) {
+          this.guardrails.push({ ...sp });
+        }
+      }
     }
   }
 
@@ -321,22 +631,25 @@ export class RallyTrack {
     const ez = worldPos.z - exact.pos.z;
     const lateralOffset = ex * exact.right.x + ez * exact.right.z;
 
-    const hCenter = evalCrossSectionHeight(exactS, lateralOffset, this.season);
+    const feature = this.getFeatureAtS(exactS);
+    const hCenter = evalCrossSectionHeight(exactS, lateralOffset, this.season, this.location, feature, false);
     const hDelta = 0.85;
-    const hRight = evalCrossSectionHeight(exactS, lateralOffset + hDelta, this.season);
-    const hLeft = evalCrossSectionHeight(exactS, lateralOffset - hDelta, this.season);
-    const snowDepth = evalSnowDepth(lateralOffset);
+    const hRight = evalCrossSectionHeight(exactS, lateralOffset + hDelta, this.season, this.location, feature, false);
+    const hLeft = evalCrossSectionHeight(exactS, lateralOffset - hDelta, this.season, this.location, feature, false);
+    const snowDepth = evalSnowDepth(lateralOffset, this.season, this.location);
 
-    // Зимой машина продавливает рыхлый сугроб; осенью идёт по твёрдой влажной грунтовой обочине
+    // Зимой в лесу машина продавливает рыхлый сугроб; на серпантине и осенью идёт по твёрдому основанию
     const rawSupport = (hCenter * 0.55 + (hLeft + hRight) * 0.225);
     const snowSink =
-      this.season === 'winter' && snowDepth > 0.01
+      this.location === 'forest' && this.season === 'winter' && snowDepth > 0.01
         ? Math.min(0.46, Math.max(0, rawSupport - 0.04) * (0.48 + snowDepth * 0.24))
         : 0;
     const hSupport = rawSupport - snowSink;
 
     const terrainSlopeLat =
-      ((hRight - hLeft) / (2 * hDelta)) * (this.season === 'winter' ? 1.0 - snowDepth * 0.58 : 0.85);
+      this.location === 'mountain' && feature?.kind === 'bridge'
+        ? 0
+        : ((hRight - hLeft) / (2 * hDelta)) * (this.season === 'winter' ? 1.0 - snowDepth * 0.58 : 0.85);
 
     return {
       index: bestIdx,
