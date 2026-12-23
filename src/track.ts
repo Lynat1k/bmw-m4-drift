@@ -91,13 +91,21 @@ export function evalCrossSectionHeight(
         const spanLen = feature.sEnd - feature.sStart;
         const uGorge = Math.max(0, Math.min(1, (s - (feature.sStart - 8)) / (spanLen + 16)));
         const gorgeBell = Math.pow(Math.sin(uGorge * Math.PI), 1.35);
-        // Под мостом (и справа в ущелье) вырезаем глубокий овраг для ручья, а слева оставляем скалу под водопад!
-        if (lateralOffset < -(ROAD_HALF_WIDTH + 2.2)) {
+        const alcoveRecess = 9.8 * gorgeBell;
+        // Глубокая ниша-амфитеатр в левой скале под водопад, чтобы весь каскад 22 м был открыт с дороги и моста!
+        if (lateralOffset < -ROAD_HALF_WIDTH) {
           const dCliff = -lateralOffset - ROAD_HALF_WIDTH;
+          const alcoveEdge = 2.0 + alcoveRecess;
+          if (dCliff <= alcoveEdge) {
+            const k = Math.max(0, Math.min(1, dCliff / alcoveEdge));
+            const poolBed = -10.8 * gorgeBell * (1 - k * 0.25);
+            return poolBed + Math.sin(s * 0.25 + dCliff * 0.5) * 0.35;
+          }
+          const dBack = dCliff - alcoveEdge;
           const rockNoise =
-            Math.sin(s * 0.09 + dCliff * 0.25) * 1.4 +
+            Math.sin(s * 0.09 + dCliff * 0.25) * 1.45 +
             Math.cos(s * 0.21 - dCliff * 0.45) * 0.65;
-          return Math.min(30, Math.pow(Math.max(0, dCliff - 0.8), 0.88) * 3.15) + rockNoise;
+          return Math.min(30, -10.8 * gorgeBell + Math.pow(dBack, 0.86) * 4.4) + rockNoise;
         }
         const sideDrop =
           lateralOffset > ROAD_HALF_WIDTH
@@ -119,17 +127,22 @@ export function evalCrossSectionHeight(
     const tunnelShift = feature?.kind === 'tunnel' && forTerrainMesh ? 0.95 : 0;
 
     if (lateralOffset < -ROAD_HALF_WIDTH) {
-      // Левая сторона: крутая скала с каменными уступами (18..30 м вверх)
+      // Левая сторона: скалистая стена с объёмными выступами, рельефными террасами и уступом для горных сосен (18..30 м вверх)
       const d = -lateralOffset - ROAD_HALF_WIDTH;
       const dEff = Math.max(0, d - tunnelShift);
       const rockDitch = -Math.exp(-Math.pow((dEff - 0.45) / 0.45, 2)) * 0.16;
+      const bench = -Math.exp(-Math.pow((dEff - 5.6) / 1.75, 2)) * 2.6;
+      const buttress =
+        (Math.sin(s * 0.055) * Math.cos(dEff * 0.22) * 2.2 +
+          Math.sin(dEff * 1.05 + Math.sin(s * 0.08) * 1.5) * 0.85) *
+        Math.min(1, dEff / 2.8);
       const rockNoise =
         (Math.sin(s * 0.075 + dEff * 0.28) * 1.35 +
           Math.cos(s * 0.19 - dEff * 0.52) * 0.65 +
           Math.sin(s * 0.43 + dEff * 0.95) * 0.25) *
         Math.min(1, dEff / 2.2);
-      const cliffRise = Math.min(30, Math.pow(Math.max(0, dEff - 0.7), 0.88) * 3.15);
-      return rockDitch + cliffRise + rockNoise;
+      const cliffRise = Math.min(30, Math.pow(Math.max(0, dEff - 0.7), 0.88) * 3.35);
+      return rockDitch + Math.max(0, cliffRise + bench) + buttress + rockNoise;
     }
 
     // Правая сторона: узкая обочина (1.85 м) и резкий горный обрыв вниз (-20..-36 м)
@@ -616,6 +629,32 @@ export class RallyTrack {
       if (d2 < bestD2) {
         bestD2 = d2;
         bestIdx = i;
+      }
+    }
+
+    // Резервный глобальный поиск при большом скачке (>20 м, например после телепортации или респавна)
+    if (bestD2 > 400) {
+      let coarseIdx = bestIdx;
+      for (let i = 0; i < n; i += 6) {
+        const p = this.samples[i].pos;
+        const dx = worldPos.x - p.x;
+        const dz = worldPos.z - p.z;
+        const d2 = dx * dx + dz * dz;
+        if (d2 < bestD2) {
+          bestD2 = d2;
+          coarseIdx = i;
+        }
+      }
+      bestIdx = coarseIdx;
+      for (let i = Math.max(0, coarseIdx - 8); i <= Math.min(n - 1, coarseIdx + 8); i++) {
+        const p = this.samples[i].pos;
+        const dx = worldPos.x - p.x;
+        const dz = worldPos.z - p.z;
+        const d2 = dx * dx + dz * dz;
+        if (d2 < bestD2) {
+          bestD2 = d2;
+          bestIdx = i;
+        }
       }
     }
 

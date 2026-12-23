@@ -1632,23 +1632,12 @@ requestAnimationFrame(tick);
     stereoVolume: audio.getStereoInfo(),
   }),
   teleportToS: (s: number, lateralOffset = 0) => {
-    const sp = track.sampleAtS(s);
-    physics.state.pos.set(
-      sp.pos.x + sp.right.x * lateralOffset,
-      sp.pos.y,
-      sp.pos.z + sp.right.z * lateralOffset,
-    );
-    const pr = track.project(physics.state.pos, Math.floor(s / track.step));
-    physics.state.pos.y = pr.groundY;
-    physics.state.projection = pr;
-    physics.state.heading = sp.heading;
-    physics.state.distanceS = s;
-    physics.state.lateralOffset = lateralOffset;
-    physics.state.vx = 0;
-    physics.state.vz = 0;
-    physics.state.yawRate = 0;
+    physics.teleport(s, lateralOffset);
+    chaseCamInitialized = false;
+    chaseHeadingSmooth = physics.state.heading;
+    chaseCamYSmooth = physics.state.pos.y;
     syncCarTransform();
-    world.update(physics.state.pos, 0, 0.016, snowIntensity, sp.heading, blizzardIntensity, lightsOn);
+    world.update(physics.state.pos, 0, 0.016, snowIntensity, physics.state.heading, blizzardIntensity, lightsOn);
     const env = world.getEnvironmentFactors();
     const wantLights = world.getNightFactor() >= 0.50 ? userNightLightsPref : env.tunnelFactor >= 0.30;
     if (wantLights !== lightsOn) {

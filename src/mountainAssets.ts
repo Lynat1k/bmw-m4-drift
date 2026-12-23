@@ -429,20 +429,21 @@ export function buildMountainStructures(track: RallyTrack): MountainStructuresCo
         );
       }
       void main() {
-        float flow = uTime * 1.85;
-        vec2 uv1 = vec2(vUv.x * 5.2, vUv.y * 6.5 - flow);
-        vec2 uv2 = vec2(vUv.x * 11.0 + 2.3, vUv.y * 12.0 - flow * 1.48);
+        float flow = uTime * 1.95;
+        vec2 uv1 = vec2(vUv.x * 5.8, vUv.y * 7.2 - flow);
+        vec2 uv2 = vec2(vUv.x * 12.5 + 2.3, vUv.y * 13.5 - flow * 1.55);
         float s1 = wfNoise(uv1);
         float s2 = wfNoise(uv2);
-        float streak = smoothstep(0.28, 0.88, s1 * 0.60 + s2 * 0.40);
-        // Мягкие пенистые края потока
-        float edge = smoothstep(0.0, 0.16, vUv.x) * smoothstep(1.0, 0.84, vUv.x);
-        float foamPool = smoothstep(0.50, 0.36, abs(vUv.y - 0.56)) * 0.55;
-        float foam = clamp(streak * 0.85 + foamPool, 0.0, 1.0);
-        vec3 deepCol = mix(vec3(0.14, 0.32, 0.42), vec3(0.22, 0.38, 0.50), uWinter);
-        vec3 foamCol = mix(vec3(0.84, 0.92, 0.96), vec3(0.92, 0.96, 1.0), uWinter);
+        float streak = smoothstep(0.26, 0.86, s1 * 0.60 + s2 * 0.40);
+        // Мягкие пенистые края потока и плавное растворение у верхнего и нижнего краёв (без резкого белого прямоугольника!)
+        float edgeX = smoothstep(0.0, 0.22, vUv.x) * smoothstep(1.0, 0.78, vUv.x);
+        float edgeY = smoothstep(0.0, 0.08, vUv.y) * smoothstep(1.0, 0.88, vUv.y);
+        float foamPool = smoothstep(0.14, 0.0, abs(vUv.y - 0.50)) * 0.48;
+        float foam = clamp(streak * 0.84 + foamPool, 0.0, 1.0);
+        vec3 deepCol = mix(vec3(0.14, 0.34, 0.44), vec3(0.24, 0.40, 0.52), uWinter);
+        vec3 foamCol = mix(vec3(0.76, 0.87, 0.93), vec3(0.84, 0.91, 0.97), uWinter);
         vec3 col = mix(deepCol, foamCol, foam);
-        float alpha = edge * clamp(0.68 + foam * 0.28, 0.0, 0.96);
+        float alpha = edgeX * edgeY * clamp(0.46 + foam * 0.42, 0.0, 0.88);
         gl_FragColor = vec4(col, alpha);
       }
     `,
@@ -534,20 +535,20 @@ export function buildMountainStructures(track: RallyTrack): MountainStructuresCo
       }
     }
 
-    // ВОДОПАД И ГОРНЫЙ РУЧЕЙ ПОД МОСТОМ
+    // ВОДОПАД И ГОРНЫЙ РУЧЕЙ ПОД МОСТОМ (идёт плавным S-каскадом прямо в открытой скальной нише!)
     const spM = track.sampleAtS(sMid);
-    const wfHalfW = 3.2 + rng() * 0.9;
+    const wfHalfW = 3.8 + rng() * 0.8;
     const wfPath: Array<{ lat: number; yOff: number }> = [
-      { lat: -(ROAD_HALF_WIDTH + 11.8), yOff: 22.5 },
-      { lat: -(ROAD_HALF_WIDTH + 9.2), yOff: 15.5 },
-      { lat: -(ROAD_HALF_WIDTH + 6.4), yOff: 7.2 },
-      { lat: -(ROAD_HALF_WIDTH + 3.8), yOff: -1.6 },
-      { lat: -(ROAD_HALF_WIDTH + 2.0), yOff: -8.6 },
-      { lat: -(ROAD_HALF_WIDTH - 0.5), yOff: -9.8 },
-      { lat: +(ROAD_HALF_WIDTH + 1.5), yOff: -10.2 },
-      { lat: +(ROAD_HALF_WIDTH + 8.5), yOff: -11.4 },
+      { lat: -(ROAD_HALF_WIDTH + 9.8), yOff: 21.5 },
+      { lat: -(ROAD_HALF_WIDTH + 7.5), yOff: 14.0 },
+      { lat: -(ROAD_HALF_WIDTH + 5.2), yOff: 6.0 },
+      { lat: -(ROAD_HALF_WIDTH + 3.4), yOff: -2.0 },
+      { lat: -(ROAD_HALF_WIDTH + 2.0), yOff: -9.2 },
+      { lat: 0.0, yOff: -10.0 },
+      { lat: +(ROAD_HALF_WIDTH + 2.0), yOff: -10.4 },
+      { lat: +(ROAD_HALF_WIDTH + 9.0), yOff: -11.6 },
       { lat: +(ROAD_HALF_WIDTH + 18.0), yOff: -13.2 },
-      { lat: +(ROAD_HALF_WIDTH + 28.0), yOff: -15.4 },
+      { lat: +(ROAD_HALF_WIDTH + 26.0), yOff: -14.8 },
     ];
     const wfPos: number[] = [];
     const wfUv: number[] = [];
@@ -666,34 +667,43 @@ export function buildMountainStructures(track: RallyTrack): MountainStructuresCo
     group.add(tMesh);
     disposables.push(tGeo);
 
-    // Внешний массив скалы над крышей тоннеля (чтобы тоннель выглядел прорубленным в горе!)
+    // Внешний массив скалы над крышей тоннеля: органично облегает арки порталов (без плоской прямоугольной стены!)
     const capPos: number[] = [];
     const capUv: number[] = [];
     const capIdx: number[] = [];
-    const capCols = 7;
-    const capLatList = [-22, -14, -7.5, 0, 5.6, 8.2, 11.2];
-    const capHList = [26, 24, 19, 14.5, 10.2, 4.5, -9.0];
+    const capCols = 8;
+    const capLatList = [-20, -13, -7.8, -3.5, 0, 3.5, 6.0, 8.2];
+    const capHInland = [24, 21.5, 16.5, 14.5, 14.0, 11.8, 6.5, -8.0];
+    const sCap0 = feat.sStart - 1.0;
+    const sCap1 = feat.sEnd + 1.0;
     let cRow = 0;
-    for (let s = feat.sStart - 6; s <= feat.sEnd + 6.01; s += 3.0) {
-      const cs = Math.max(0, Math.min(track.totalLength, s));
+    for (let s = sCap0; s <= sCap1 + 0.01; s += 3.0) {
+      const cs = Math.max(0, Math.min(track.totalLength, Math.min(sCap1, s)));
       const sp = track.sampleAtS(cs);
-      const endU = THREE.MathUtils.clamp(
-        Math.min(s - (feat.sStart - 6), feat.sEnd + 6 - s) / 6.0,
-        0,
-        1,
-      );
+      const endDist = Math.min(cs - sCap0, sCap1 - cs);
+      const endU = THREE.MathUtils.clamp(endDist / 8.0, 0, 1);
       const capLift = endU * endU * (3 - 2 * endU);
       for (let ci = 0; ci < capCols; ci++) {
         const lat = capLatList[ci];
-        const roofMin = ci >= 1 && ci <= 4 ? 7.4 : -6.0;
-        const hBase = Math.max(roofMin, capHList[ci] * (0.48 + 0.52 * capLift));
-        const noise = Math.sin(cs * 0.14 + ci * 1.4) * 1.5;
+        let yVal: number;
+        if (lat >= -8.0 && lat <= 6.2) {
+          const archR = halfSpan + 1.35;
+          const archY = Math.sqrt(Math.max(0, 1 - Math.min(1, Math.pow(lat / archR, 2)))) * (wallH + 0.35);
+          const noise = endU > 0.15 ? Math.sin(cs * 0.14 + ci * 1.4) * 1.15 * endU : 0;
+          yVal = archY + (Math.max(archY, capHInland[ci]) - archY) * capLift + noise;
+        } else if (lat > 6.0) {
+          const noise = Math.sin(cs * 0.16 + ci * 1.1) * 0.85;
+          yVal = THREE.MathUtils.lerp(-4.5, capHInland[ci], 0.35 + 0.65 * capLift) + noise;
+        } else {
+          const noise = Math.sin(cs * 0.12 + ci * 1.6) * 1.4;
+          yVal = capHInland[ci] * (0.72 + 0.28 * capLift) + noise;
+        }
         capPos.push(
           sp.pos.x + sp.right.x * lat,
-          sp.pos.y + hBase + noise,
+          sp.pos.y + yVal,
           sp.pos.z + sp.right.z * lat,
         );
-        capUv.push(ci * 0.65, (s - feat.sStart) / 14.0);
+        capUv.push(ci * 0.72, (cs - sCap0) / 10.0);
       }
       if (cRow > 0) {
         const r0 = (cRow - 1) * capCols;
@@ -715,18 +725,20 @@ export function buildMountainStructures(track: RallyTrack): MountainStructuresCo
     group.add(capMesh);
     disposables.push(capGeo);
 
-    // Массивные каменные порталы на въезде и выезде тоннеля
-    const portalGeo = new THREE.TorusGeometry(halfSpan + 0.45, 0.85, 6, 14, Math.PI);
+    // Массивные каменные арки порталов + 3D-глыбы валунов вокруг входа/выхода (органично вписывают тоннель в скалу!)
+    const portalGeo = new THREE.TorusGeometry(halfSpan + 0.45, 0.92, 6, 16, Math.PI);
     disposables.push(portalGeo);
     for (const ps of [feat.sStart, feat.sEnd]) {
       const sp = track.sampleAtS(ps);
       const portal = new THREE.Mesh(portalGeo, portalStoneMat);
       portal.position.set(sp.pos.x, sp.pos.y - 0.1, sp.pos.z);
       portal.rotation.set(0, -sp.heading, 0);
-      portal.scale.set(1.0, (wallH + 0.25) / (halfSpan + 0.45), 1.45);
+      portal.scale.set(1.0, (wallH + 0.35) / (halfSpan + 0.45), 1.65);
       portal.castShadow = true;
       portal.receiveShadow = true;
       group.add(portal);
+
+      // Убираем парящие «бусы» из валунов; оставляем естественный массив скалы над порталом (capMesh) и каменное кольцо арки!
     }
 
     // Тёплые натриевые лампы под сводом тоннеля каждые 14 м (горят и днём, и ночью!)

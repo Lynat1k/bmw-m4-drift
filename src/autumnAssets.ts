@@ -8,7 +8,7 @@ import { evalCrossSectionHeight, RallyTrack, ROAD_HALF_WIDTH } from './track';
  * - настоящая normalMap (по Собелю из карты высот щебня и трещин),
  * - резкий контраст между шероховатым мокрым асфальтом и отдельными зеркальными лужами!
  */
-export function createAutumnRoadTextures(): {
+export function createAutumnRoadTextures(withBakedLeaves = true): {
   map: THREE.CanvasTexture;
   roughnessMap: THREE.CanvasTexture;
   bumpMap: THREE.CanvasTexture;
@@ -229,39 +229,41 @@ export function createAutumnRoadTextures(): {
     rtx.fillRect(isLeft ? 0 : size - 128, 0, 128, size);
   }
 
-  // 8) Влипшие кленовые листья преимущественно вдоль самих краёв дороги (центр остаётся чистым рельефным асфальтом!)
-  const leafColors = ['#f5cb28', '#ffd83d', '#e6a51c', '#d97616', '#c94814', '#ebb822'];
-  for (let i = 0; i < 950; i++) {
-    let lx: number;
-    if (rand() < 0.88) {
-      const leftSide = rand() < 0.5;
-      const dEdge = Math.pow(rand(), 1.65) * 255;
-      lx = leftSide ? dEdge : size - dEdge;
-    } else {
-      lx = 210 + rand() * (size - 420);
+  // 8) Влипшие кленовые листья преимущественно вдоль самих краёв дороги (на горном серпантине и в тоннелях — чистый асфальт!)
+  if (withBakedLeaves) {
+    const leafColors = ['#f5cb28', '#ffd83d', '#e6a51c', '#d97616', '#c94814', '#ebb822'];
+    for (let i = 0; i < 950; i++) {
+      let lx: number;
+      if (rand() < 0.88) {
+        const leftSide = rand() < 0.5;
+        const dEdge = Math.pow(rand(), 1.65) * 255;
+        lx = leftSide ? dEdge : size - dEdge;
+      } else {
+        lx = 210 + rand() * (size - 420);
+      }
+      const ly = rand() * size;
+      const lr = 4.4 + rand() * 5.8;
+      const col = leafColors[Math.floor(rand() * leafColors.length)];
+      ctx.save();
+      ctx.translate(lx, ly);
+      ctx.rotate(rand() * Math.PI * 2);
+      ctx.fillStyle = col;
+      ctx.globalAlpha = 0.78 + rand() * 0.20;
+      ctx.beginPath();
+      ctx.moveTo(0, -lr);
+      ctx.lineTo(lr * 0.34, -lr * 0.25);
+      ctx.lineTo(lr * 0.95, -lr * 0.35);
+      ctx.lineTo(lr * 0.48, lr * 0.12);
+      ctx.lineTo(lr * 0.72, lr * 0.65);
+      ctx.lineTo(0, lr * 0.32);
+      ctx.lineTo(-lr * 0.72, lr * 0.65);
+      ctx.lineTo(-lr * 0.48, lr * 0.12);
+      ctx.lineTo(-lr * 0.95, -lr * 0.35);
+      ctx.lineTo(-lr * 0.34, -lr * 0.25);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
     }
-    const ly = rand() * size;
-    const lr = 4.4 + rand() * 5.8;
-    const col = leafColors[Math.floor(rand() * leafColors.length)];
-    ctx.save();
-    ctx.translate(lx, ly);
-    ctx.rotate(rand() * Math.PI * 2);
-    ctx.fillStyle = col;
-    ctx.globalAlpha = 0.78 + rand() * 0.20;
-    ctx.beginPath();
-    ctx.moveTo(0, -lr);
-    ctx.lineTo(lr * 0.34, -lr * 0.25);
-    ctx.lineTo(lr * 0.95, -lr * 0.35);
-    ctx.lineTo(lr * 0.48, lr * 0.12);
-    ctx.lineTo(lr * 0.72, lr * 0.65);
-    ctx.lineTo(0, lr * 0.32);
-    ctx.lineTo(-lr * 0.72, lr * 0.65);
-    ctx.lineTo(-lr * 0.48, lr * 0.12);
-    ctx.lineTo(-lr * 0.95, -lr * 0.35);
-    ctx.lineTo(-lr * 0.34, -lr * 0.25);
-    ctx.closePath();
-    ctx.fill();
-    ctx.restore();
   }
 
   const map = new THREE.CanvasTexture(c);
@@ -1224,7 +1226,10 @@ export interface AutumnLeavesSystem {
   dispose: () => void;
 }
 
-export function createAutumnLeavesSystem(track: RallyTrack): AutumnLeavesSystem {
+export function createAutumnLeavesSystem(
+  track: RallyTrack,
+  isBlockedXZ?: (x: number, z: number) => boolean,
+): AutumnLeavesSystem {
   const LEAF_COUNT = 2750;
   const GROUND_COUNT = 2180;
   const CANOPY_COUNT = 410;
@@ -1325,7 +1330,14 @@ export function createAutumnLeavesSystem(track: RallyTrack): AutumnLeavesSystem 
       }
       px[i] = sp.pos.x + sp.right.x * lat;
       pz[i] = sp.pos.z + sp.right.z * lat;
-      const gy = sp.pos.y + evalCrossSectionHeight(sp.s, lat, 'autumn');
+      if (isBlockedXZ?.(px[i], pz[i])) {
+        groundYArr[i] = -999;
+        py[i] = -999;
+        vx[i] = 0; vy[i] = 0; vz[i] = 0;
+        airborne[i] = 0;
+        return;
+      }
+      const gy = sp.pos.y + evalCrossSectionHeight(sp.s, lat, 'autumn', track.location, track.getFeatureAtS(sp.s), false);
       groundYArr[i] = gy;
       py[i] = gy + 0.022 + Math.random() * 0.025;
       vx[i] = 0;
@@ -1347,7 +1359,14 @@ export function createAutumnLeavesSystem(track: RallyTrack): AutumnLeavesSystem 
       const lat = side * (ROAD_HALF_WIDTH + 0.8 + Math.random() * 7.5);
       px[i] = sp.pos.x + sp.right.x * lat;
       pz[i] = sp.pos.z + sp.right.z * lat;
-      const gy = sp.pos.y + evalCrossSectionHeight(sp.s, lat, 'autumn');
+      if (isBlockedXZ?.(px[i], pz[i])) {
+        groundYArr[i] = -999;
+        py[i] = -999;
+        vx[i] = 0; vy[i] = 0; vz[i] = 0;
+        airborne[i] = 0;
+        return;
+      }
+      const gy = sp.pos.y + evalCrossSectionHeight(sp.s, lat, 'autumn', track.location, track.getFeatureAtS(sp.s), false);
       groundYArr[i] = gy;
       py[i] = gy + (initial ? 1.5 + Math.random() * 10.0 : 5.8 + Math.random() * 6.5);
       vx[i] = (Math.random() - 0.5) * 1.4;
@@ -1368,6 +1387,13 @@ export function createAutumnLeavesSystem(track: RallyTrack): AutumnLeavesSystem 
       const rzCar = carFwdX;
       px[i] = carPos.x + carFwdX * fwd + rxCar * side;
       pz[i] = carPos.z + carFwdZ * fwd + rzCar * side;
+      if (isBlockedXZ?.(px[i], pz[i])) {
+        groundYArr[i] = -999;
+        py[i] = -999;
+        vx[i] = 0; vy[i] = 0; vz[i] = 0;
+        airborne[i] = 0;
+        return;
+      }
       const gy = carPos.y;
       groundYArr[i] = gy;
       py[i] = gy + 0.35 + Math.random() * 4.2;

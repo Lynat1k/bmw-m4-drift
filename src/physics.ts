@@ -113,6 +113,32 @@ export class RallyCarPhysics {
     this.wasOnBarrier = false;
   }
 
+  public teleport(s: number, lateralOffset = 0): void {
+    const sp = this.track.sampleAtS(s);
+    const st = this.state;
+    st.pos.set(
+      sp.pos.x + sp.right.x * lateralOffset,
+      sp.pos.y,
+      sp.pos.z + sp.right.z * lateralOffset,
+    );
+    this.hintIdx = Math.max(0, Math.min(this.track.samples.length - 1, Math.floor(s / this.track.step)));
+    const pr = this.track.project(st.pos, this.hintIdx);
+    this.hintIdx = pr.index;
+    st.pos.y = pr.groundY;
+    this.smoothGroundY = pr.groundY;
+    this.prevGroundY = pr.groundY;
+    st.projection = pr;
+    st.heading = sp.heading;
+    st.distanceS = pr.s;
+    st.lateralOffset = pr.lateralOffset;
+    st.vx = 0;
+    st.vz = 0;
+    st.yawRate = 0;
+    st.speedMs = 0;
+    st.speedKmh = 0;
+    this.wasOnBarrier = false;
+  }
+
   private createInitialState(track: RallyTrack): CarPhysicsState {
     const start = track.sampleAtS(4);
     const pos = start.pos.clone();
