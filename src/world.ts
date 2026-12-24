@@ -13,15 +13,23 @@ import {
   createReal3DAutumnTree,
 } from './autumnAssets';
 import {
+  buildCoastalStructures,
+  createCoastalCliffTextures,
+  createCoastalHighwayTextures,
+} from './coastalAssets';
+import {
   buildMountainStructures,
   createMountainRockTextures,
   MountainEnvFactors,
 } from './mountainAssets';
 import {
+  COASTAL_PARAPET_LAT,
+  evalCoastalCoveFactor,
   evalCrossSectionHeight,
   MOUNTAIN_GUARDRAIL_LAT,
   RallyTrack,
   ROAD_HALF_WIDTH,
+  SEA_LEVEL_Y,
   SPRINT_DISTANCE,
 } from './track';
 
@@ -1623,10 +1631,12 @@ class SnowDeformationSystem {
 export function buildFogWorld(scene: THREE.Scene, track: RallyTrack): FogWorld {
   const isAutumn = track.season === 'autumn';
   const isMountain = track.location === 'mountain';
+  const isCoastal = track.location === 'coastal';
+  const coastalHeadlands = isCoastal ? track.headlands : undefined;
   const evalH = (s: number, lat: number) =>
-    evalCrossSectionHeight(s, lat, track.season, track.location, track.getFeatureAtS(s), false);
+    evalCrossSectionHeight(s, lat, track.season, track.location, track.getFeatureAtS(s), false, coastalHeadlands);
   const evalHMesh = (s: number, lat: number) =>
-    evalCrossSectionHeight(s, lat, track.season, track.location, track.getFeatureAtS(s), true);
+    evalCrossSectionHeight(s, lat, track.season, track.location, track.getFeatureAtS(s), true, coastalHeadlands);
   const inBridgeOrTunnel = (s: number, pad = 6): boolean => {
     for (let fi = 0; fi < track.features.length; fi++) {
       const f = track.features[fi];
@@ -1634,6 +1644,8 @@ export function buildFogWorld(scene: THREE.Scene, track: RallyTrack): FogWorld {
     }
     return false;
   };
+  const isInCoastalViaduct = (sVal: number, pad = 0): boolean =>
+    isCoastal && track.features.some((f) => f.kind === 'viaduct' && sVal >= f.sStart - pad && sVal <= f.sEnd + pad);
 
   const root = new THREE.Group();
   root.name = 'fog_rally_world';
@@ -1686,9 +1698,9 @@ export function buildFogWorld(scene: THREE.Scene, track: RallyTrack): FogWorld {
 
   for (let i = 0; i < n; i++) {
     const sp = samples[i];
-    const featAtRoad = isMountain ? track.getFeatureAtS(sp.s) : null;
-    const bridgeDip = featAtRoad?.kind === 'bridge' ? -0.18 : 0.0;
-    const vCoord = isAutumn ? sp.s / 7.5 : sp.s / 12.0;
+    const featAtRoad = isMountain || isCoastal ? track.getFeatureAtS(sp.s) : null;
+    const bridgeDip = featAtRoad?.kind === 'bridge' ? -0.18 : featAtRoad?.kind === 'viaduct' ? 0.03 : 0.0;
+    const vCoord = isCoastal ? sp.s / 14.0 : isAutumn ? sp.s / 7.5 : sp.s / 12.0;
     for (let c = 0; c < roadCols; c++) {
       const u = c / (roadCols - 1); // 0..1
       const lat = (u * 2 - 1) * (ROAD_HALF_WIDTH + 0.28);
@@ -1714,27 +1726,38 @@ export function buildFogWorld(scene: THREE.Scene, track: RallyTrack): FogWorld {
   roadGeo.setIndex(roadIdx);
   roadGeo.computeVertexNormals();
 
-  const autumnRoadTex = isAutumn ? createAutumnRoadTextures(!isMountain) : null;
-  const winterRoadTex = isAutumn ? null : createWinterRoadTextures();
-  const roadMat = isAutumn && autumnRoadTex
+  const coastalRoadTex = isCoastal ? createCoastalHighwayTextures(track.season) : null;
+  const autumnRoadTex = isAutumn && !isCoastal ? createAutumnRoadTextures(!isMountain) : null;
+  const winterRoadTex = isAutumn || isCoastal ? null : createWinterRoadTextures();
+  const roadMat = isCoastal && coastalRoadTex
     ? new THREE.MeshStandardMaterial({
-        map: autumnRoadTex.map,
-        roughnessMap: autumnRoadTex.roughnessMap,
-        normalMap: autumnRoadTex.normalMap,
-        normalScale: new THREE.Vector2(0.75, 0.75),
-        roughness: 0.96, // Естественный зернистый мокрый асфальт (без «белой пены» и повторяющихся пятен!)
+        map: coastalRoadTex.map,
+        roughnessMap: coastalRoadTex.roughnessMap,
+        bumpMap: coastalRoadTex.bumpMap,
+        bumpScale: isAutumn ? 0.042 : 0.056,
+        roughness: isAutumn ? 0.92 : 0.95,
         metalness: 0.03,
-        envMapIntensity: 0.62,
+        envMapIntensity: isAutumn ? 0.56 : 0.34,
       })
-    : new THREE.MeshStandardMaterial({
-        map: winterRoadTex!.map,
-        roughnessMap: winterRoadTex!.roughnessMap,
-        bumpMap: winterRoadTex!.bumpMap,
-        bumpScale: 0.068,
-        roughness: 0.96,
-        metalness: 0.02,
-        envMapIntensity: 0.30,
-      });
+    : isAutumn && autumnRoadTex
+      ? new THREE.MeshStandardMaterial({
+          map: autumnRoadTex.map,
+          roughnessMap: autumnRoadTex.roughnessMap,
+          normalMap: autumnRoadTex.normalMap,
+          normalScale: new THREE.Vector2(0.75, 0.75),
+          roughness: 0.96, // Естественный зернистый мокрый асфальт (без «белой пены» и повторяющихся пятен!)
+          metalness: 0.03,
+          envMapIntensity: 0.62,
+        })
+      : new THREE.MeshStandardMaterial({
+          map: winterRoadTex!.map,
+          roughnessMap: winterRoadTex!.roughnessMap,
+          bumpMap: winterRoadTex!.bumpMap,
+          bumpScale: 0.068,
+          roughness: 0.96,
+          metalness: 0.02,
+          envMapIntensity: 0.30,
+        });
 
   // Анимированная ветровая позёмка (зима) ИЛИ неповторяющаяся мировая карта сырости/луж по vRoadWorldPos.xz (осень!)
   const roadDriftUniforms = {
@@ -1926,19 +1949,21 @@ export function buildFogWorld(scene: THREE.Scene, track: RallyTrack): FogWorld {
   ];
 
   const mountainRockTex = isMountain ? createMountainRockTextures(track.season) : null;
+  const coastalCliffTex = isCoastal ? createCoastalCliffTextures(track.season) : null;
+  const rockOrCliffTex = mountainRockTex ?? coastalCliffTex;
   const snowTex = isAutumn ? createAutumnGroundTextures() : createSnowGroundTextures();
-  const snowMatOuter = isMountain && mountainRockTex
+  const snowMatOuter = (isMountain || isCoastal) && rockOrCliffTex
     ? new THREE.MeshStandardMaterial({
-        map: mountainRockTex.map,
-        bumpMap: mountainRockTex.bumpMap,
+        map: rockOrCliffTex.map,
+        bumpMap: rockOrCliffTex.bumpMap,
         bumpScale: 0.14,
-        normalMap: mountainRockTex.normalMap,
-        normalScale: new THREE.Vector2(1.75, 1.75),
-        roughnessMap: mountainRockTex.roughnessMap,
+        normalMap: rockOrCliffTex.normalMap,
+        normalScale: new THREE.Vector2(isCoastal ? 1.65 : 1.75, isCoastal ? 1.65 : 1.75),
+        roughnessMap: rockOrCliffTex.roughnessMap,
         vertexColors: true,
         roughness: 0.94,
         metalness: 0.02,
-        envMapIntensity: 0.18,
+        envMapIntensity: isCoastal ? 0.22 : 0.18,
       })
     : new THREE.MeshStandardMaterial({
         map: snowTex.map,
@@ -1950,19 +1975,19 @@ export function buildFogWorld(scene: THREE.Scene, track: RallyTrack): FogWorld {
         envMapIntensity: isAutumn ? 0.22 : 0.10,
       });
 
-  // Материал ближних обочин (в горах — слоистая скала с normalMap, мхом/травой или шапками снега; в лесу — сугробы / осенняя листва!)
-  const snowMat = isMountain && mountainRockTex
+  // Материал ближних обочин (в горах и на побережье — слоистая скала с normalMap, пляжным песком/травой или снегом; в лесу — сугробы / осенняя листва!)
+  const snowMat = (isMountain || isCoastal) && rockOrCliffTex
     ? new THREE.MeshStandardMaterial({
-        map: mountainRockTex.map,
-        bumpMap: mountainRockTex.bumpMap,
+        map: rockOrCliffTex.map,
+        bumpMap: rockOrCliffTex.bumpMap,
         bumpScale: 0.14,
-        normalMap: mountainRockTex.normalMap,
-        normalScale: new THREE.Vector2(1.75, 1.75),
-        roughnessMap: mountainRockTex.roughnessMap,
+        normalMap: rockOrCliffTex.normalMap,
+        normalScale: new THREE.Vector2(isCoastal ? 1.65 : 1.75, isCoastal ? 1.65 : 1.75),
+        roughnessMap: rockOrCliffTex.roughnessMap,
         vertexColors: true,
         roughness: 0.92,
         metalness: 0.02,
-        envMapIntensity: 0.20,
+        envMapIntensity: isCoastal ? 0.24 : 0.20,
       })
     : new THREE.MeshStandardMaterial({
         map: snowTex.map,
@@ -1982,8 +2007,8 @@ export function buildFogWorld(scene: THREE.Scene, track: RallyTrack): FogWorld {
     uDeformWorldTexel: { value: snowDeform.worldSpan / snowDeform.texSize },
   };
 
-  if (isMountain) {
-    // В горах: на пологих плечах и уступах лежит альпийская трава/мох (осень-лето) либо чистый горный снег (зима)
+  if (isMountain || isCoastal) {
+    // В горах и на побережье: на пологих плечах лежит альпийская/прибрежная трава (лето), золотистый песок у воды или чистый снег (зима)
     const applyCliffSurfaceBlend = (m: THREE.MeshStandardMaterial) => {
       m.onBeforeCompile = (shader) => {
         shader.vertexShader = shader.vertexShader
@@ -2028,12 +2053,50 @@ export function buildFogWorld(scene: THREE.Scene, track: RallyTrack): FogWorld {
             float clFbm(vec2 p) {
               return clNoise(p) * 0.56 + clNoise(p * 2.13 + vec2(7.3, 19.1)) * 0.30 + clNoise(p * 4.5 + vec2(2.7, 11.4)) * 0.14;
             }
+            ${
+              isCoastal
+                ? isAutumn
+                  ? `float coastalSmoothMask(float ny, float wy) {
+              float gm = smoothstep(0.58, 0.84, ny) * smoothstep(2.2, 4.6, wy);
+              float sm = (1.0 - smoothstep(1.9, 3.6, wy)) * smoothstep(0.42, 0.74, ny);
+              return clamp(gm + sm, 0.0, 1.0);
+            }`
+                  : `float coastalSmoothMask(float ny, float wy) {
+              float sc = smoothstep(0.50, 0.78, ny) * smoothstep(0.55, 1.75, wy);
+              float ws = (1.0 - smoothstep(-0.1, 0.75, wy)) * smoothstep(0.38, 0.75, ny);
+              return clamp(sc + ws * 0.7, 0.0, 1.0);
+            }`
+                : ''
+            }
             `,
           )
           .replace(
             '#include <color_fragment>',
-            isAutumn
-              ? `#include <color_fragment>
+            isCoastal
+              ? (isAutumn
+                ? `#include <color_fragment>
+            float patchN = clFbm(vCliffWPos.xz * 0.16);
+            float fineN = clNoise(vCliffWPos.xz * 0.85);
+            float grassMask = smoothstep(0.58, 0.84, vCliffNormY) * smoothstep(2.2, 4.6, vCliffWPos.y);
+            vec3 emeraldCol = vec3(0.22, 0.38, 0.17);
+            vec3 oliveCol = vec3(0.36, 0.44, 0.20);
+            vec3 turfCol = mix(emeraldCol, oliveCol, clamp(patchN * 0.85 + fineN * 0.25, 0.0, 1.0));
+            diffuseColor.rgb = mix(diffuseColor.rgb, turfCol, grassMask * 0.90);
+            float sandMask = (1.0 - smoothstep(1.9, 3.6, vCliffWPos.y)) * smoothstep(0.42, 0.74, vCliffNormY);
+            float wetMask = 1.0 - smoothstep(0.12, 1.05, vCliffWPos.y);
+            vec3 drySand = vec3(0.76, 0.69, 0.54) * (0.92 + fineN * 0.14);
+            vec3 wetSand = vec3(0.38, 0.34, 0.27);
+            vec3 beachCol = mix(drySand, wetSand, wetMask * 0.86);
+            diffuseColor.rgb = mix(diffuseColor.rgb, beachCol, sandMask * 0.92);
+            `
+                : `#include <color_fragment>
+            float snowCap = smoothstep(0.50, 0.78, vCliffNormY) * smoothstep(0.55, 1.75, vCliffWPos.y);
+            diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.84, 0.89, 0.96), snowCap * 0.90);
+            float wetShingle = (1.0 - smoothstep(-0.1, 0.75, vCliffWPos.y)) * smoothstep(0.38, 0.75, vCliffNormY);
+            diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.22, 0.25, 0.28), wetShingle * 0.78);
+            `)
+              : (isAutumn
+                ? `#include <color_fragment>
             float grassMask = smoothstep(0.52, 0.78, vCliffNormY);
             float patchN = clFbm(vCliffWPos.xz * 0.16);
             float fineN = clNoise(vCliffWPos.xz * 0.85);
@@ -2042,16 +2105,24 @@ export function buildFogWorld(scene: THREE.Scene, track: RallyTrack): FogWorld {
             vec3 turfCol = mix(mossCol, dryGrassCol, clamp(patchN * 0.85 + fineN * 0.25, 0.0, 1.0));
             diffuseColor.rgb = mix(diffuseColor.rgb, turfCol, grassMask * 0.88);
             `
-              : `#include <color_fragment>
+                : `#include <color_fragment>
             float snowCap = smoothstep(0.50, 0.78, vCliffNormY);
             diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.84, 0.89, 0.96), snowCap * 0.88);
-            `,
+            `),
           );
+        if (isCoastal) {
+          shader.fragmentShader = shader.fragmentShader.replace(
+            '#include <normal_fragment_maps>',
+            `vec3 baseGeoNorm = normal;
+            #include <normal_fragment_maps>
+            normal = normalize(mix(normal, baseGeoNorm, coastalSmoothMask(vCliffNormY, vCliffWPos.y) * 0.90));`,
+          );
+        }
       };
     };
     applyCliffSurfaceBlend(snowMat);
     applyCliffSurfaceBlend(snowMatOuter);
-  } else if (!isAutumn && !isMountain) {
+  } else if (!isAutumn && !isMountain && !isCoastal) {
     snowMat.onBeforeCompile = (shader) => {
     shader.uniforms.uDeformMap = deformUniforms.uDeformMap;
     shader.uniforms.uDeformOrigin = deformUniforms.uDeformOrigin;
@@ -2203,7 +2274,7 @@ export function buildFogWorld(scene: THREE.Scene, track: RallyTrack): FogWorld {
               prevLat = stepsLat[c];
               prevH = hRel;
             }
-            if (isMountain) {
+            if (isMountain || isCoastal) {
               // Горизонтальная ориентация пластов вдоль дороги без вертикального растяжения трещин
               uvs[uOff++] = spS / 8.5;
               uvs[uOff++] = arcDist / 8.5;
@@ -2212,9 +2283,9 @@ export function buildFogWorld(scene: THREE.Scene, track: RallyTrack): FogWorld {
               uvs[uOff++] = spS / 10.0;
             }
 
-            const microShade = Math.sin(spS * 0.27 + stepsLat[c] * 0.65) * (isMountain ? 0.09 : 0.04);
-            const shade = isMountain
-              ? THREE.MathUtils.clamp(0.76 + Math.min(0.24, Math.max(-0.14, hRel * 0.08)) + microShade, 0.64, 1.04)
+            const microShade = Math.sin(spS * 0.27 + stepsLat[c] * 0.65) * ((isMountain || isCoastal) ? 0.09 : 0.04);
+            const shade = (isMountain || isCoastal)
+              ? THREE.MathUtils.clamp(0.78 + Math.min(0.22, Math.max(-0.14, hRel * 0.08)) + microShade, 0.64, 1.04)
               : THREE.MathUtils.clamp(0.80 + hRel * 0.15 + microShade, 0.72, 1.04);
             if (isAutumn) {
               colors[cOff++] = shade * 0.98;
@@ -2268,6 +2339,22 @@ export function buildFogWorld(scene: THREE.Scene, track: RallyTrack): FogWorld {
   if (mountainStructures) {
     root.add(mountainStructures.group);
   }
+
+  // Для прибрежной трассы собираем 3D-океан с прибоем, эстакады, каменные парапеты, морские скалы, маяки и домики (Bob GLB)
+  const coastalStructures = isCoastal
+    ? buildCoastalStructures(track, coastalCliffTex ?? undefined)
+    : null;
+  if (coastalStructures) {
+    root.add(coastalStructures.group);
+  }
+  const coastalHouseFootprints = coastalStructures?.houseFootprints ?? [];
+  const isNearCoastalHouse = (tx: number, tz: number, pad = 1.5): boolean => {
+    for (let hi = 0; hi < coastalHouseFootprints.length; hi++) {
+      const fp = coastalHouseFootprints[hi];
+      if (Math.hypot(tx - fp.x, tz - fp.z) < fp.radius + pad) return true;
+    }
+    return false;
+  };
 
   // === 3. НАСТОЯЩИЙ ТРЁХЪЯРУСНЫЙ СЕВЕРНЫЙ ЛЕС (МАЧТОВЫЕ СОСНЫ + АЖУРНЫЕ ЕЛИ + ПРУТИКИ-ПОДЛЕСОК) ===
   let rngState = (track.seed ^ 0x5f3759df) >>> 0;
@@ -2327,15 +2414,24 @@ export function buildFogWorld(scene: THREE.Scene, track: RallyTrack): FogWorld {
       const nearBridgeLeft = isInMountainBridge(sp.s, 12) && side === -1;
       const nearBridgeRight = isInMountainBridge(sp.s, 11) && side === 1;
       const nearTunnel = isInMountainTunnel(sp.s, 5);
+      const nearViaduct = isInCoastalViaduct(sp.s, 6);
+      const coveHere = isCoastal ? evalCoastalCoveFactor(sp.s) : 0;
       if (nearBridgeLeft) continue;
 
       for (let b = 0; b < forestBands.length; b++) {
         const band = forestBands[b];
-        const bandProb = isMountain
-          ? (side === 1 ? Math.max(0.84, band.prob * 0.96) : band.prob * (b === 0 ? 0.80 : 0.90))
-          : band.prob * (b === 0 ? 1.0 : forestWave + 0.22);
-        if (nextRand() > bandProb) continue;
-        const nInBand = band.countMax === 2 && nextRand() < 0.56 ? 2 : 1;
+        if (isCoastal && side === 1) {
+          // Со стороны океана оставляем панорамный вид полностью открытым (никаких высоких деревьев перед морем и маяками!)
+          continue;
+        } else {
+          const bandProb = isMountain
+            ? (side === 1 ? Math.max(0.84, band.prob * 0.96) : band.prob * (b === 0 ? 0.80 : 0.90))
+            : isCoastal
+              ? band.prob * (b === 0 ? 0.82 : 0.94)
+              : band.prob * (b === 0 ? 1.0 : forestWave + 0.22);
+          if (nextRand() > bandProb) continue;
+        }
+        const nInBand = !(isCoastal && side === 1) && band.countMax === 2 && nextRand() < 0.56 ? 2 : 1;
 
         for (let k = 0; k < nInBand; k++) {
           let bandMinD = band.minD;
@@ -2350,16 +2446,27 @@ export function buildFogWorld(scene: THREE.Scene, track: RallyTrack): FogWorld {
               bandMinD = 4.6;
               bandMaxD = 9.4;
             }
+          } else if (isCoastal) {
+            if (side === -1 && b === 0) {
+              bandMinD = coveHere < 0.45 ? 4.6 : 3.8;
+              bandMaxD = 9.4;
+            } else if (side === 1) {
+              bandMinD = 4.8;
+              bandMaxD = 9.5;
+            }
           }
           const dist = ROAD_HALF_WIDTH + bandMinD + nextRand() * Math.max(1.0, bandMaxD - bandMinD);
           if (nearBridgeRight && dist < ROAD_HALF_WIDTH + 4.5) continue;
           if (nearTunnel && dist < ROAD_HALF_WIDTH + 8.5) continue;
+          if (isCoastal && nearViaduct && dist < ROAD_HALF_WIDTH + 6.5) continue;
 
           const jitterS = (nextRand() - 0.5) * 6.0;
           const lat = side * dist;
           const tx = sp.pos.x + sp.right.x * lat + sp.tangent.x * jitterS;
           const tz = sp.pos.z + sp.right.z * lat + sp.tangent.z * jitterS;
-          const ty = sp.pos.y + evalHMesh(sp.s, lat) - (isMountain ? 0.35 : 0.30);
+          if (isCoastal && isNearCoastalHouse(tx, tz, 1.5)) continue;
+          const ty = sp.pos.y + evalHMesh(sp.s, lat) - (isMountain || isCoastal ? 0.35 : 0.30);
+          if (isCoastal && side === 1 && ty <= SEA_LEVEL_Y + 2.6) continue;
 
           const tiltX = (nextRand() - 0.5) * 0.06;
           const tiltZ = (nextRand() - 0.5) * 0.06;
@@ -2367,7 +2474,7 @@ export function buildFogWorld(scene: THREE.Scene, track: RallyTrack): FogWorld {
           const farScaleBoost = (band.far ? 1.18 : 1.0) * ravineBoost;
 
           // ~38% — высокие мачтовые сосны с толстыми стволами в коре, ~62% — пушистые ажурные ели
-          if (nextRand() < 0.38) {
+          if (nextRand() < (isCoastal && side === 1 ? 0.80 : 0.38)) {
             const sy = (0.85 + nextRand() * 0.55) * farScaleBoost;
             const sx = sy * (0.86 + nextRand() * 0.28);
             const tr: ObjTransform = {
@@ -2385,7 +2492,7 @@ export function buildFogWorld(scene: THREE.Scene, track: RallyTrack): FogWorld {
             else tallPineNearTransforms.push(tr);
 
             // Реальный твёрдый ствол-коллайдер для ВСЕХ деревьев в пределах 16.5 м от дороги (в горах деревья за отбойником/на скале!)
-            if (!isMountain && dist < ROAD_HALF_WIDTH + 16.5) {
+            if (!isMountain && !(isCoastal && side === -1 && coveHere < 0.45) && dist < ROAD_HALF_WIDTH + 16.5) {
               track.treeColliders.push({ x: tx, z: tz, radius: 0.42 * sx });
             }
           } else {
@@ -2405,7 +2512,7 @@ export function buildFogWorld(scene: THREE.Scene, track: RallyTrack): FogWorld {
             if (band.far) spruceFarTransforms.push(tr);
             else spruceNearTransforms.push(tr);
 
-            if (!isMountain && dist < ROAD_HALF_WIDTH + 16.5) {
+            if (!isMountain && !(isCoastal && side === -1 && coveHere < 0.45) && dist < ROAD_HALF_WIDTH + 16.5) {
               track.treeColliders.push({ x: tx, z: tz, radius: 0.35 * sx });
             }
           }
@@ -2413,7 +2520,45 @@ export function buildFogWorld(scene: THREE.Scene, track: RallyTrack): FogWorld {
       }
 
       // Придорожный ломкий кустарник (в горах — на уступах и у подножия левой скалы + сразу за отбойником на правой обочине!)
-      if (isMountain) {
+      if (isCoastal) {
+        if (!isAutumn && !nearViaduct) {
+          if (side === -1 && nextRand() < 0.48) {
+            const bDist = ROAD_HALF_WIDTH + 2.45 + nextRand() * 4.5;
+            const bLat = -bDist;
+            const sJ = Math.max(0, Math.min(track.totalLength, sp.s + (nextRand() - 0.5) * 3.2));
+            const spJ = track.sampleAtS(sJ);
+            const bx = spJ.pos.x + spJ.right.x * bLat;
+            const bz = spJ.pos.z + spJ.right.z * bLat;
+            if (!isNearCoastalHouse(bx, bz, 0.8)) {
+              const by = spJ.pos.y + evalHMesh(sJ, bLat) - 0.22;
+              const bs = 0.62 + nextRand() * 0.58;
+              shrubStates.push({
+                x: bx, y: by, z: bz,
+                sx: bs, sy: bs * (0.78 + nextRand() * 0.36), sz: bs,
+                rx: (nextRand() - 0.5) * 0.14, ry: nextRand() * Math.PI * 2, rz: (nextRand() - 0.5) * 0.14,
+                broken: false, crushProgress: 0, bendAxisX: 0, bendAxisZ: 1,
+              });
+            }
+          } else if (side === 1 && nextRand() < 0.24) {
+            const bDist = ROAD_HALF_WIDTH + 2.6 + nextRand() * 4.5;
+            const bLat = bDist;
+            const sJ = Math.max(0, Math.min(track.totalLength, sp.s + (nextRand() - 0.5) * 3.2));
+            const spJ = track.sampleAtS(sJ);
+            const bx = spJ.pos.x + spJ.right.x * bLat;
+            const bz = spJ.pos.z + spJ.right.z * bLat;
+            const by = spJ.pos.y + evalHMesh(sJ, bLat) - 0.22;
+            if (by > SEA_LEVEL_Y + 1.8) {
+              const bs = 0.54 + nextRand() * 0.45;
+              shrubStates.push({
+                x: bx, y: by, z: bz,
+                sx: bs, sy: bs * (0.70 + nextRand() * 0.32), sz: bs,
+                rx: (nextRand() - 0.5) * 0.12, ry: nextRand() * Math.PI * 2, rz: (nextRand() - 0.5) * 0.12,
+                broken: false, crushProgress: 0, bendAxisX: 0, bendAxisZ: 1,
+              });
+            }
+          }
+        }
+      } else if (isMountain) {
         if (!inBridgeOrTunnel(sp.s, 7)) {
           if (side === -1 && nextRand() < 0.58) {
             const inPocket = nextRand() < 0.45;
@@ -2472,11 +2617,13 @@ export function buildFogWorld(scene: THREE.Scene, track: RallyTrack): FogWorld {
 
       // Осенью: естественный, живой микс разного подлеска за обочиной (в горах — на обеих сторонах вне мостов и тоннелей!):
       // 1) кусты с мелкой жёлто-зеленоватой листвой, 2) мелкие зелёные ёлочки (2.0..3.6 м), 3) уже облетевшие голые кусты!
-      if (isAutumn && !(isMountain && inBridgeOrTunnel(sp.s, 7))) {
+      if (isAutumn && !(isMountain && inBridgeOrTunnel(sp.s, 7)) && !(isCoastal && (nearViaduct || side === 1))) {
         const underCount = isMountain ? (nextRand() < 0.65 ? 2 : 1) : (nextRand() < 0.72 ? 2 : 1);
         for (let uc = 0; uc < underCount; uc++) {
           let uDist: number;
-          if (isMountain) {
+          if (isCoastal) {
+            uDist = ROAD_HALF_WIDTH + 2.55 + Math.pow(nextRand(), 1.1) * 15.5;
+          } else if (isMountain) {
             if (side === -1) {
               uDist = nextRand() < 0.36
                 ? ROAD_HALF_WIDTH + 1.15 + nextRand() * 0.95
@@ -2488,12 +2635,23 @@ export function buildFogWorld(scene: THREE.Scene, track: RallyTrack): FogWorld {
             uDist = ROAD_HALF_WIDTH + 1.9 + Math.pow(nextRand(), 1.1) * 19.0;
           }
           const uLat = side * uDist;
-          const ux = sp.pos.x + sp.right.x * uLat + sp.tangent.x * (nextRand() - 0.5) * 5.2;
-          const uz = sp.pos.z + sp.right.z * uLat + sp.tangent.z * (nextRand() - 0.5) * 5.2;
-          const uy = (isMountain ? sp.pos.y + evalHMesh(sp.s, uLat) : sp.pos.y + evalH(sp.s, uLat)) - 0.14;
+          const sJ = isCoastal
+            ? Math.max(0, Math.min(track.totalLength, sp.s + (nextRand() - 0.5) * 3.6))
+            : sp.s;
+          const spJ = isCoastal ? track.sampleAtS(sJ) : sp;
+          const ux = isCoastal
+            ? spJ.pos.x + spJ.right.x * uLat
+            : sp.pos.x + sp.right.x * uLat + sp.tangent.x * (nextRand() - 0.5) * 5.2;
+          const uz = isCoastal
+            ? spJ.pos.z + spJ.right.z * uLat
+            : sp.pos.z + sp.right.z * uLat + sp.tangent.z * (nextRand() - 0.5) * 5.2;
+          if (isCoastal && isNearCoastalHouse(ux, uz, 1.0)) continue;
+          const uy = isCoastal
+            ? spJ.pos.y + evalHMesh(sJ, uLat) - 0.22
+            : (isMountain ? sp.pos.y + evalHMesh(sp.s, uLat) : sp.pos.y + evalH(sp.s, uLat)) - 0.14;
           const kindRoll = nextRand();
           const toeScale = isMountain && side === -1 && uDist < ROAD_HALF_WIDTH + 2.5 ? 0.68 : 1.0;
-          if (kindRoll < 0.48) {
+          if (kindRoll < (isCoastal ? 0.62 : 0.48)) {
             // Куст с мелкой жёлто-зеленоватой листвой (живой ломкий лесной кустарник 1.0..1.7 м)
             const us = (0.95 + nextRand() * 0.85) * toeScale;
             autumnLeafBushStates.push({
@@ -2511,9 +2669,9 @@ export function buildFogWorld(scene: THREE.Scene, track: RallyTrack): FogWorld {
               bendAxisX: 0,
               bendAxisZ: 1,
             });
-          } else if (kindRoll < 0.82) {
+          } else if (isCoastal || kindRoll < 0.82) {
             // Мелкая пушистая зелёная ёлочка-молодняк (высота ~2.2..3.8 м — отлично читается на склоне!)
-            const spScale = (0.24 + nextRand() * 0.18) * (isMountain ? 1.15 * toeScale : 1.0);
+            const spScale = (0.24 + nextRand() * 0.18) * ((isMountain || isCoastal) ? 1.15 * toeScale : 1.0);
             autumnSmallSpruceTransforms.push({
               x: ux,
               y: uy - 0.08,
@@ -2526,7 +2684,7 @@ export function buildFogWorld(scene: THREE.Scene, track: RallyTrack): FogWorld {
               rz: (nextRand() - 0.5) * 0.06,
             });
           } else {
-            // Уже голый ломкий осенний куст-ветки
+            // Уже голый ломкий осенний куст-ветки (не для летнего побережья!)
             const bs = (0.80 + nextRand() * 0.95) * toeScale;
             autumnBareBushStates.push({
               x: ux,
@@ -2652,13 +2810,14 @@ export function buildFogWorld(scene: THREE.Scene, track: RallyTrack): FogWorld {
     return im;
   };
 
-  if (isAutumn && isMountain) {
-    // Альпийский горный серпантин (лето/осень): ~78% тёмно-зелёных горных елей и сосен + ~22% оливково-золотых лиственных деревьев!
+  if (isAutumn && (isMountain || isCoastal)) {
+    // Альпийский/прибрежный лес (лето/осень): ~78..86% тёмно-зелёных хвойных + ~14..22% оливково-золотых лиственных деревьев!
+    const coniferRatio = isCoastal ? 0.86 : 0.78;
     const splitList = (src: ObjTransform[]) => {
       const green: ObjTransform[] = [];
       const autumn: ObjTransform[] = [];
       for (let i = 0; i < src.length; i++) {
-        if (nextRand() < 0.78) green.push(src[i]);
+        if (nextRand() < coniferRatio) green.push(src[i]);
         else autumn.push(src[i]);
       }
       return { green, autumn };
@@ -2901,14 +3060,16 @@ export function buildFogWorld(scene: THREE.Scene, track: RallyTrack): FogWorld {
   const postStates: PostState[] = [];
   for (let i = 6; i < n - 4; i += 14) {
     const sp = samples[i];
-    if (isMountain && inBridgeOrTunnel(sp.s, 4)) continue;
+    if ((isMountain || isCoastal) && inBridgeOrTunnel(sp.s, 4)) continue;
     for (const side of [-1, 1] as const) {
-      if (isMountain && side === 1 && track.hasGuardrailAtS(sp.s)) continue;
+      if ((isMountain || isCoastal) && side === 1 && track.hasGuardrailAtS(sp.s)) continue;
       const lat = isMountain && side === 1
         ? MOUNTAIN_GUARDRAIL_LAT + 0.35
-        : side * (ROAD_HALF_WIDTH + 0.55);
+        : isCoastal && side === 1
+          ? COASTAL_PARAPET_LAT + 0.35
+          : side * (ROAD_HALF_WIDTH + 0.55);
       const px = sp.pos.x + sp.right.x * lat;
-      const py = isMountain ? sp.pos.y : sp.pos.y + evalH(sp.s, lat);
+      const py = isMountain || isCoastal ? sp.pos.y : sp.pos.y + evalH(sp.s, lat);
       const pz = sp.pos.z + sp.right.z * lat;
       postStates.push({
         x: px,
@@ -2981,17 +3142,17 @@ export function buildFogWorld(scene: THREE.Scene, track: RallyTrack): FogWorld {
   let lampStepIdx = 0;
   for (let i = 20; i < n - 12; ) {
     const sp = samples[i];
-    if (isMountain && inBridgeOrTunnel(sp.s, 8)) {
+    if ((isMountain || isCoastal) && inBridgeOrTunnel(sp.s, 8)) {
       i += 12;
       continue;
     }
-    const side = isMountain ? -1 : 1;
-    const lat = side * (isMountain ? ROAD_HALF_WIDTH + 0.78 : ROAD_HALF_WIDTH + 2.35);
+    const side = isMountain || isCoastal ? -1 : 1;
+    const lat = side * (isMountain ? ROAD_HALF_WIDTH + 0.78 : isCoastal ? ROAD_HALF_WIDTH + 0.90 : ROAD_HALF_WIDTH + 2.35);
     const lx = sp.pos.x + sp.right.x * lat;
     const lz = sp.pos.z + sp.right.z * lat;
     lampList.push({
       x: lx,
-      y: isMountain ? sp.pos.y - 0.05 : sp.pos.y + evalH(sp.s, lat),
+      y: isMountain || isCoastal ? sp.pos.y - 0.05 : sp.pos.y + evalH(sp.s, lat),
       z: lz,
       side,
       heading: sp.heading,
@@ -3155,16 +3316,18 @@ export function buildFogWorld(scene: THREE.Scene, track: RallyTrack): FogWorld {
 
   for (let i = 10; i < n - 10; i += 7) {
     const sp = samples[i];
-    if (isMountain && inBridgeOrTunnel(sp.s, 6)) continue;
+    if ((isMountain || isCoastal) && inBridgeOrTunnel(sp.s, 6)) continue;
     if (Math.abs(sp.curvature) > 0.013) {
       const turnRight = sp.curvature > 0;
       const outerSide = turnRight ? -1 : 1;
       const lat = isMountain
         ? outerSide * (outerSide === 1 ? MOUNTAIN_GUARDRAIL_LAT + 0.35 : ROAD_HALF_WIDTH + 0.75)
-        : outerSide * (ROAD_HALF_WIDTH + 1.45);
+        : isCoastal
+          ? outerSide * (outerSide === 1 ? COASTAL_PARAPET_LAT + 0.35 : ROAD_HALF_WIDTH + 0.80)
+          : outerSide * (ROAD_HALF_WIDTH + 1.45);
       const sx = sp.pos.x + sp.right.x * lat;
       const sz = sp.pos.z + sp.right.z * lat;
-      const gY = isMountain ? sp.pos.y : sp.pos.y + evalH(sp.s, lat);
+      const gY = isMountain || isCoastal ? sp.pos.y : sp.pos.y + evalH(sp.s, lat);
       const sy = gY + 1.1;
 
       const signGroup = new THREE.Group();
@@ -3803,26 +3966,28 @@ export function buildFogWorld(scene: THREE.Scene, track: RallyTrack): FogWorld {
     driftingSnowPoints.visible = false;
     blizzardVolumeGroup.visible = false;
     autumnRain = createAutumnRainSystem();
-    const tunnelCircles: Array<{ x: number; z: number; rSq: number }> = [];
-    for (const f of track.features) {
-      if (f.kind !== 'tunnel') continue;
-      for (let ts = f.sStart - 2; ts <= f.sEnd + 2; ts += 10) {
-        const spT = track.sampleAtS(Math.max(0, Math.min(track.totalLength, ts)));
-        tunnelCircles.push({ x: spT.pos.x, z: spT.pos.z, rSq: 11.5 * 11.5 });
-      }
-    }
-    const isInsideTunnelXZ = (x: number, z: number): boolean => {
-      for (let ti = 0; ti < tunnelCircles.length; ti++) {
-        const tc = tunnelCircles[ti];
-        const dx = x - tc.x;
-        const dz = z - tc.z;
-        if (dx * dx + dz * dz < tc.rSq) return true;
-      }
-      return false;
-    };
-    autumnLeaves = createAutumnLeavesSystem(track, tunnelCircles.length > 0 ? isInsideTunnelXZ : undefined);
     root.add(autumnRain.mesh);
-    root.add(autumnLeaves.mesh);
+    if (!isCoastal) {
+      const tunnelCircles: Array<{ x: number; z: number; rSq: number }> = [];
+      for (const f of track.features) {
+        if (f.kind !== 'tunnel') continue;
+        for (let ts = f.sStart - 2; ts <= f.sEnd + 2; ts += 10) {
+          const spT = track.sampleAtS(Math.max(0, Math.min(track.totalLength, ts)));
+          tunnelCircles.push({ x: spT.pos.x, z: spT.pos.z, rSq: 11.5 * 11.5 });
+        }
+      }
+      const isInsideTunnelXZ = (x: number, z: number): boolean => {
+        for (let ti = 0; ti < tunnelCircles.length; ti++) {
+          const tc = tunnelCircles[ti];
+          const dx = x - tc.x;
+          const dz = z - tc.z;
+          if (dx * dx + dz * dz < tc.rSq) return true;
+        }
+        return false;
+      };
+      autumnLeaves = createAutumnLeavesSystem(track, tunnelCircles.length > 0 ? isInsideTunnelXZ : undefined);
+      root.add(autumnLeaves.mesh);
+    }
   }
   const lampPosZero = new THREE.Vector3(0, -100, 0);
   const lampColZero = new THREE.Color(0xff9a34);
@@ -4237,15 +4402,16 @@ export function buildFogWorld(scene: THREE.Scene, track: RallyTrack): FogWorld {
       // а в шторм (ближе к 100%) снежная мгла (whiteout) ещё сильнее сгущается на порывах!
       const stormCurve = Math.pow(blizzardIntensity, 1.85);
       const nightFogMul = 1.0 + nightFactor * 0.34;
+      const coastalAirMul = isCoastal ? (isAutumn ? 0.62 : 0.82) : 1.0;
       const effectiveFog =
-        baseFogDensity * nightFogMul * (1.0 + blizzardIntensity * 0.18 + stormCurve * (0.52 + windGust * 0.68));
+        baseFogDensity * nightFogMul * coastalAirMul * (1.0 + blizzardIntensity * 0.18 + stormCurve * (0.52 + windGust * 0.68));
       fog.density = effectiveFog;
 
       // Обновляем анимированную позёмку (зимой) или влажность осеннего асфальта (на серпантине 0% дождя = сухой!)
       roadDriftUniforms.uDriftTime.value = snowTime;
       roadDriftUniforms.uBlizzard.value = blizzardIntensity;
       roadDriftUniforms.uGust.value = windGust;
-      roadDriftUniforms.uRoadWetness.value = isMountain
+      roadDriftUniforms.uRoadWetness.value = isMountain || isCoastal
         ? THREE.MathUtils.clamp(snowIntensity * 1.4, 0, 1)
         : 1.0;
 
@@ -4253,6 +4419,20 @@ export function buildFogWorld(scene: THREE.Scene, track: RallyTrack): FogWorld {
         const pr = track.project(carPos, worldProjHint);
         worldProjHint = pr.index;
         lastEnvFactors = mountainStructures.update(carPos, pr.s, dt, nightFactor);
+      } else if (coastalStructures) {
+        const pr = track.project(carPos, worldProjHint);
+        worldProjHint = pr.index;
+        const skyMatNow = skyMesh.material as THREE.ShaderMaterial;
+        lastEnvFactors = coastalStructures.update(
+          carPos,
+          pr.s,
+          dt,
+          nightFactor,
+          fog.color,
+          effectiveFog,
+          sunDir,
+          skyMatNow.uniforms.uHorizon.value,
+        );
       }
       const inTunnelHide = lastEnvFactors.tunnelFactor > 0.55;
       const effectivePrecip = snowIntensity * (1.0 - lastEnvFactors.tunnelFactor);
@@ -4528,7 +4708,7 @@ export function buildFogWorld(scene: THREE.Scene, track: RallyTrack): FogWorld {
     },
     updateTireTracks(carPos, carHeading, speedMs, driftIntensity, rearSlip, snowDepth, groundY) {
       tireTracks.update(carPos, carHeading, speedMs, driftIntensity, rearSlip, snowDepth, groundY);
-      if (!isAutumn && !isMountain) {
+      if (!isAutumn && !isMountain && !isCoastal) {
         snowDeform.update(carPos, carHeading, driftIntensity, rearSlip, snowDepth);
       }
     },
@@ -4820,10 +5000,18 @@ export function buildFogWorld(scene: THREE.Scene, track: RallyTrack): FogWorld {
       tireTracks.dispose();
       snowDeform.dispose();
       mountainStructures?.dispose();
+      coastalStructures?.dispose();
       mountainRockTex?.map.dispose();
       mountainRockTex?.bumpMap.dispose();
       mountainRockTex?.normalMap.dispose();
       mountainRockTex?.roughnessMap.dispose();
+      coastalCliffTex?.map.dispose();
+      coastalCliffTex?.bumpMap.dispose();
+      coastalCliffTex?.normalMap.dispose();
+      coastalCliffTex?.roughnessMap.dispose();
+      coastalRoadTex?.map.dispose();
+      coastalRoadTex?.roughnessMap.dispose();
+      coastalRoadTex?.bumpMap.dispose();
       autumnRain?.dispose();
       autumnLeaves?.dispose();
       scene.remove(root);

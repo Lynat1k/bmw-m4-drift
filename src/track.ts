@@ -1,10 +1,10 @@
 import * as THREE from 'three';
 
 export type Season = 'winter' | 'autumn';
-export type TrackLocation = 'forest' | 'mountain';
+export type TrackLocation = 'forest' | 'mountain' | 'coastal';
 
 export interface MountainFeatureSpan {
-  kind: 'bridge' | 'tunnel';
+  kind: 'bridge' | 'tunnel' | 'viaduct';
   sStart: number;
   sEnd: number;
 }
@@ -13,6 +13,7 @@ export interface GuardrailSpan {
   sStart: number;
   sEnd: number;
   side: 1;
+  style?: 'metal' | 'stone';
 }
 
 export interface TrackSample {
@@ -69,6 +70,41 @@ export const MOUNTAIN_CLIFF_TOE_LAT = ROAD_HALF_WIDTH + 0.58; // подножи�
 export const MOUNTAIN_BRIDGE_RAIL_LAT = ROAD_HALF_WIDTH + 0.48; // внутренняя грань перил моста (4.83 м)
 export const MOUNTAIN_TUNNEL_WALL_LAT = ROAD_HALF_WIDTH + 0.86; // внутренняя стена тоннеля (5.21 м)
 
+export const SEA_LEVEL_Y = 0.0; // мировой уровень океана на прибрежной трассе
+export const COASTAL_PARAPET_LAT = ROAD_HALF_WIDTH + 0.62; // внутренняя грань каменного парапета / отбойника
+export const COASTAL_VIADUCT_RAIL_LAT = ROAD_HALF_WIDTH + 0.50; // внутренняя грань перил морской эстакады
+export const COASTAL_CLIFF_TOE_LAT = ROAD_HALF_WIDTH + 0.62; // подножие левой прибрежной скалы
+
+/** Коэффициент пляжной бухты (0 = высокий скальный карниз, 1 = низкий песчаный пляж) */
+export function evalCoastalCoveFactor(s: number): number {
+  const ramp = Math.min(1, Math.max(0, s) / 90);
+  const w1 = 0.5 - 0.5 * Math.cos(s * 0.0054 + 0.45);
+  const w2 = 0.5 - 0.5 * Math.sin(s * 0.0125 - 0.3);
+  return THREE.MathUtils.clamp((w1 * 0.72 + w2 * 0.28) * ramp, 0, 1);
+}
+
+/** Базовая высота полотна прибрежного шоссе над уровнем океана (всегда >= +2.1 м) */
+export function evalCoastalRoadHeight(s: number): number {
+  const cove = evalCoastalCoveFactor(s);
+  const bluffH = 2.4 + (1.0 - cove) * 14.2 + Math.sin(s * 0.017 + 0.8) * 1.05 * (1.0 - cove * 0.6);
+  return Math.max(2.1, bluffH);
+}
+
+/** Выраженность скалистого мыса с маяком (0..1) в точке s */
+export function evalCoastalHeadlandFactor(s: number, headlands?: readonly number[]): number {
+  if (!headlands || headlands.length === 0) return 0;
+  let best = 0;
+  for (let i = 0; i < headlands.length; i++) {
+    const d = Math.abs(s - headlands[i]);
+    if (d < 46) {
+      const u = 1.0 - d / 46;
+      const bell = u * u * (3 - 2 * u);
+      if (bell > best) best = bell;
+    }
+  }
+  return best;
+}
+
 /**
  * Единая детерминированная функция рельефа поперечного профиля трассы:
  * используется одновременно для генерации 3D-ландшафта дороги/обочин И для физики подвески/крена машины!
@@ -81,9 +117,95 @@ export function evalCrossSectionHeight(
   location: TrackLocation = 'forest',
   feature: MountainFeatureSpan | null = null,
   forTerrainMesh = false,
+  headlands?: readonly number[],
 ): number {
   const absLat = Math.abs(lateralOffset);
   const side = lateralOffset >= 0 ? 1 : -1;
+
+  if (location === 'coastal') {
+    const roadY = evalCoastalRoadHeight(s);
+    const cove = evalCoastalCoveFactor(s);
+
+    if (feature?.kind === 'viaduct') {
+      if (!forTerrainMesh && absLat <= ROAD_HALF_WIDTH + 0.48) {
+        // Ровный бетонный настил эстакады с едва ощутимым деформационным швом
+        return 0.025 + Math.sin(s * 0.55) * 0.002;
+      }
+      if (forTerrainMesh) {
+        if (lateralOffset > -2.5) {
+          // Под эстакадой — рифовое морское дно, чтобы прибой и волны заходили прямо под опоры моста!
+          return -roadY - 5.5 + Math.sin(s * 0.19 + lateralOffset * 0.35) * 0.45;
+        }
+        const dLeft = -lateralOffset - 2.5;
+        const r1 = 1.0 - Math.abs(Math.sin(s * 0.08 + dLeft * 0.28));
+        return Math.min(30, Math.pow(dLeft, 0.88) * 2.5) + (r1 - 0.5) * 2.1;
+      }
+    }
+
+    if (absLat <= ROAD_HALF_WIDTH) {
+      const u = absLat / ROAD_HALF_WIDTH;
+      const crown = (1 - u * u) * 0.042;
+      const waveAmp = season === 'autumn' ? 0.008 : 0.015;
+      const wave = Math.sin(s * 0.08 + lateralOffset * 0.28) * waveAmp;
+      return crown + wave;
+    }
+
+    // Левая сторона (-right): зелёный склон горы со скальными срезами на мысах и террасами под домики в бухтах
+    if (lateralOffset < -ROAD_HALF_WIDTH) {
+      const d = -lateralOffset - ROAD_HALF_WIDTH;
+      const ditch = -Math.exp(-Math.pow((d - 0.45) / 0.42, 2)) * 0.14;
+      const r1 = 1.0 - Math.abs(Math.sin(s * 0.072 + d * 0.27));
+      const r2 = 1.0 - Math.abs(Math.sin(s * 0.18 - d * 0.52 + 0.9));
+      const cliffRidged = ((r1 * r1 - 0.5) * 2.4 + (r2 - 0.5) * 1.1) * Math.min(1, d / 2.6);
+      const cliffBench = -Math.exp(-Math.pow((d - 5.2) / 1.7, 2)) * 1.6;
+      const cliffH = Math.min(32, Math.pow(Math.max(0, d - 0.65), 0.86) * 3.15) + cliffBench + cliffRidged;
+
+      // Пологая зелёная терраса под прибрежные домики (d = 10..21 м) и горный склон выше
+      const villageShelf = Math.exp(-Math.pow((d - 14.5) / 5.5, 2));
+      const slopeRise = Math.min(34, Math.pow(Math.max(0, d - 0.5), 0.84) * 1.38);
+      const terracedH = slopeRise * (1.0 - villageShelf * 0.42) + Math.sin(s * 0.045 + d * 0.14) * 0.65 * Math.min(1, d / 4.0);
+
+      const landBlend = THREE.MathUtils.smoothstep(cove, 0.25, 0.72);
+      return ditch + THREE.MathUtils.lerp(Math.max(0, cliffH), Math.max(0, terracedH), landBlend);
+    }
+
+    // Правая сторона (+right): скалистый утёс / пляжная бухта / выступающий скалистый мыс с маяком
+    const d = lateralOffset - ROAD_HALF_WIDTH;
+    const headland = evalCoastalHeadlandFactor(s, headlands);
+
+    // 1) Высокий скальный утёс над прибоем
+    const shoulderBluff = -Math.min(1.45, d) * 0.07;
+    const bluffNoise =
+      (Math.sin(s * 0.09 - d * 0.25) * 0.85 + Math.cos(s * 0.21 + d * 0.48) * 0.42) *
+      Math.min(1, Math.max(0, d - 1.4) / 2.5);
+    const bluffDrop = -Math.min(roadY + 11.5, Math.pow(Math.max(0, d - 1.45), 1.06) * 2.55);
+    const bluffRelY = shoulderBluff + bluffDrop + bluffNoise;
+
+    // 2) Пологий песчано-галечный пляж в открытой бухте
+    const beachRip = Math.sin(s * 0.12 + d * 0.35) * 0.12 * Math.min(1, d / 3.0);
+    const beachRelY = Math.max(
+      -roadY - 9.5,
+      -d * 0.20 - Math.pow(Math.max(0, d - 11.0), 1.28) * 0.34 + beachRip,
+    );
+
+    const baseOceanY = THREE.MathUtils.lerp(bluffRelY, beachRelY, cove);
+
+    // 3) Выступающий скалистый мыс (d = 4..28 м на высоте worldY ≈ +3.8..+4.6 м под маяк)
+    if (headland > 0.01) {
+      const shelfTargetRelY = Math.max(-roadY + 3.8, -roadY + 4.4 + Math.sin(s * 0.15 + d * 0.25) * 0.35);
+      const shelfMask =
+        d <= 22
+          ? THREE.MathUtils.smoothstep(d, 0.8, 4.5)
+          : Math.max(0, 1.0 - (d - 22) / 14.0);
+      const promontoryRelY =
+        d <= 34
+          ? THREE.MathUtils.lerp(baseOceanY, shelfTargetRelY, shelfMask * headland)
+          : THREE.MathUtils.lerp(baseOceanY, -roadY - 11.5, Math.min(1, (d - 34) / 18.0) * headland);
+      return promontoryRelY;
+    }
+
+    return baseOceanY;
+  }
 
   if (location === 'mountain') {
     if (feature?.kind === 'bridge') {
@@ -215,13 +337,25 @@ export function evalCrossSectionHeight(
   return rampIntoBank * 0.18 + bankBell + forestHills + (drift2 + lump + micro) * Math.min(1, d / 1.8);
 }
 
-/** Глубина рыхлого снега (0 = накатанная дорога, 0..1 = рыхлая обочина и глубокий сугроб; учитывает ширину авто!) */
+/** Глубина рыхлого снега (0 = накатанная дорога, 0..1 = рыхлая обочина/сугроб/песок; учитывает ширину авто!) */
 export function evalSnowDepth(
   lateralOffset: number,
   season: Season = 'winter',
   location: TrackLocation = 'forest',
+  s = 0,
 ): number {
   const absLat = Math.abs(lateralOffset);
+  if (location === 'coastal') {
+    if (absLat <= ROAD_HALF_WIDTH - 0.35) return 0;
+    if (season === 'winter') {
+      return Math.min(0.38, ((absLat - (ROAD_HALF_WIDTH - 0.35)) / 1.8) * 0.38);
+    }
+    // Летом на песчаном пляже справа — лёгкая вязкость песка
+    if (lateralOffset > ROAD_HALF_WIDTH + 0.5 && evalCoastalCoveFactor(s) >= 0.52) {
+      return Math.min(0.42, 0.15 + ((lateralOffset - (ROAD_HALF_WIDTH + 0.5)) / 8.0) * 0.27);
+    }
+    return 0;
+  }
   if (location === 'mountain') {
     if (season === 'autumn') return 0;
     if (absLat <= ROAD_HALF_WIDTH - 0.45) return 0;
@@ -239,6 +373,7 @@ export class RallyTrack {
   public readonly treeColliders: TreeCollider[] = [];
   public readonly features: MountainFeatureSpan[] = [];
   public readonly guardrails: GuardrailSpan[] = [];
+  public readonly headlands: number[] = [];
   public readonly step = 2.0; // 2 метра между узлами
   public readonly totalLength: number;
   public readonly seed: number;
@@ -271,32 +406,37 @@ export class RallyTrack {
   }
 
   public hasGuardrailAtS(s: number): boolean {
+    return this.getGuardrailSpanAtS(s) !== null;
+  }
+
+  public getGuardrailSpanAtS(s: number): GuardrailSpan | null {
     for (let i = 0; i < this.guardrails.length; i++) {
       const g = this.guardrails[i];
-      if (s >= g.sStart && s <= g.sEnd) return true;
+      if (s >= g.sStart && s <= g.sEnd) return g;
       if (g.sStart > s) break;
     }
-    return false;
+    return null;
   }
 
   /**
-   * Возвращает поперечную координату внутренней грани металлического отбойника в точке s
+   * Возвращает поперечную координату внутренней грани металлического отбойника / каменного парапета в точке s
    * с учётом отогнутых торцов и плавного 5.5 м раструба захода, чтобы авто на обочине
    * не могло проскочить за спинку отбойника и «насадиться» на его торец.
    */
   public getGuardrailWallLatAtS(s: number, currentLat = 0): number | null {
-    if (this.location !== 'mountain') return null;
+    if (this.location !== 'mountain' && this.location !== 'coastal') return null;
+    const baseWallLat = this.location === 'coastal' ? COASTAL_PARAPET_LAT : MOUNTAIN_GUARDRAIL_LAT;
     for (let i = 0; i < this.guardrails.length; i++) {
       const g = this.guardrails[i];
       if (s >= g.sStart && s <= g.sEnd) {
         const endDist = Math.min(s - g.sStart, g.sEnd - s);
-        const flare = endDist < 2.4 ? (1 - endDist / 2.4) * 0.18 : 0;
-        return MOUNTAIN_GUARDRAIL_LAT + flare;
+        const flare = g.style === 'stone' ? 0 : endDist < 2.4 ? (1 - endDist / 2.4) * 0.18 : 0;
+        return baseWallLat + flare;
       }
       if (s >= g.sStart - 5.5 && s < g.sStart) {
-        if (this.getFeatureAtS(s) === null && currentLat <= MOUNTAIN_GUARDRAIL_LAT + 1.45) {
+        if (this.getFeatureAtS(s) === null && currentLat <= baseWallLat + 1.45) {
           const u = (g.sStart - s) / 5.5;
-          return MOUNTAIN_GUARDRAIL_LAT + 0.18 + u * 1.25;
+          return baseWallLat + (g.style === 'stone' ? 0 : 0.18) + u * 1.25;
         }
         return null;
       }
@@ -359,6 +499,49 @@ export class RallyTrack {
           lastDir = dir;
         }
         const safeDelta = Math.max(0.2, 1.88 - dir * estHeading);
+        const maxPeak = (2 * safeDelta) / len;
+        peak = Math.min(peak, maxPeak);
+
+        segs.push({ sStart: cursor, sEnd: cursor + len, peakCurvature: dir * peak });
+        estHeading += dir * 0.5 * peak * len;
+        cursor += len;
+      }
+    } else if (this.location === 'coastal') {
+      while (cursor < targetLen - 180) {
+        const straightLen = 48 + rand() * 58;
+        cursor += straightLen;
+        if (cursor >= targetLen - 180) break;
+
+        // Строго ограничиваем курс в [-0.92, +0.92] рад, чтобы океан справа ВСЕГДА оставался открытым до горизонта!
+        let dir: number;
+        if (estHeading > 0.58) dir = -1;
+        else if (estHeading < -0.58) dir = 1;
+        else dir = rand() < 0.80 ? -lastDir : lastDir;
+        lastDir = dir;
+
+        const roll = rand();
+        let len: number;
+        let peak: number;
+        if (roll < 0.50) {
+          // Скоростные прибрежные S-связки и затяжные дуги
+          len = 95 + rand() * 70;
+          peak = 0.008 + rand() * 0.007;
+        } else if (roll < 0.84) {
+          // Широкий вираж вдоль мыса
+          len = 80 + rand() * 40;
+          peak = 0.015 + rand() * 0.008;
+        } else {
+          // Закрученная шпилька на скалистом выступе
+          len = 64 + rand() * 22;
+          peak = 0.022 + rand() * 0.008;
+        }
+
+        const maxDelta = 0.92 - Math.sign(dir) * estHeading;
+        if (maxDelta <= 0.14) {
+          dir = -dir;
+          lastDir = dir;
+        }
+        const safeDelta = Math.max(0.18, 0.92 - dir * estHeading);
         const maxPeak = (2 * safeDelta) / len;
         peak = Math.min(peak, maxPeak);
 
@@ -504,6 +687,56 @@ export class RallyTrack {
       this.features.sort((a, b) => a.sStart - b.sStart);
     }
 
+    // Для прибрежной трассы: морские бетонные эстакады над прибоем + скалистые мысы с маяками
+    if (this.location === 'coastal') {
+      const overlapsBlocked = (s0: number, s1: number): boolean => {
+        if (s0 < 160 || s1 > targetLen - 180) return true;
+        if (s0 <= 2570 && s1 >= 2420) return true;
+        for (const f of this.features) {
+          if (s0 < f.sEnd + 180 && s1 > f.sStart - 180) return true;
+        }
+        return false;
+      };
+
+      // Ищем подходящие возвышенные участки (cove < 0.44) под изогнутые эстакады над водой
+      let vCursor = 660;
+      while (vCursor < targetLen - 260) {
+        const desiredLen = 58 + Math.round(rand() * 24);
+        let placed = false;
+        for (let off = 0; off <= 380; off += 12) {
+          const s0 = vCursor + off;
+          const s1 = s0 + desiredLen;
+          const sMid = (s0 + s1) * 0.5;
+          if (overlapsBlocked(s0, s1)) continue;
+          if (evalCoastalCoveFactor(sMid) < 0.44) {
+            this.features.push({ kind: 'viaduct', sStart: s0, sEnd: s1 });
+            vCursor = s1 + 780 + rand() * 340;
+            placed = true;
+            break;
+          }
+        }
+        if (!placed) vCursor += 220;
+      }
+      this.features.sort((a, b) => a.sStart - b.sStart);
+
+      // Мысы с маяками (первый виден уже в начале трассы около s ≈ 260..360 м!)
+      const tooCloseToViaductOrHeadland = (sc: number): boolean => {
+        for (const f of this.features) {
+          if (sc >= f.sStart - 75 && sc <= f.sEnd + 75) return true;
+        }
+        for (const hs of this.headlands) {
+          if (Math.abs(sc - hs) < 520) return true;
+        }
+        return false;
+      };
+      for (let sc = 260; sc < targetLen - 220; sc += 30) {
+        if (evalCoastalCoveFactor(sc) < 0.30 && !tooCloseToViaductOrHeadland(sc)) {
+          this.headlands.push(sc);
+          if (this.headlands.length >= 7) break;
+        }
+      }
+    }
+
     const evalHeightMountain = (s: number): number => {
       const ramp = Math.min(1, s / 60);
       return (
@@ -515,6 +748,25 @@ export class RallyTrack {
     };
 
     const evalFinalHeight = (s: number): number => {
+      if (this.location === 'coastal') {
+        for (const f of this.features) {
+          if (f.kind !== 'viaduct') continue;
+          const pad = 16;
+          if (s >= f.sStart - pad && s <= f.sEnd + pad) {
+            const mid = (f.sStart + f.sEnd) * 0.5;
+            const flatY = evalCoastalRoadHeight(mid);
+            const rawY = evalCoastalRoadHeight(s);
+            if (s >= f.sStart && s <= f.sEnd) return flatY;
+            const t =
+              s < f.sStart
+                ? (s - (f.sStart - pad)) / pad
+                : ((f.sEnd + pad) - s) / pad;
+            const blend = t * t * (3 - 2 * t);
+            return rawY + (flatY - rawY) * blend;
+          }
+        }
+        return evalCoastalRoadHeight(s);
+      }
       if (this.location !== 'mountain') return evalHeight(s);
       // Плавно выравниваем продольный уклон на деревянных мостах через овраги
       for (const f of this.features) {
@@ -631,6 +883,71 @@ export class RallyTrack {
         }
       }
     }
+
+    // Расстановка каменных парапетов (на высоких утёсах) и W-отбойников (на виражах и подходах к эстакадам) на побережье
+    if (this.location === 'coastal') {
+      // 0 = открытый пляж, 1 = стальной отбойник, 2 = каменный парапет
+      const kindMask = new Uint8Array(numSteps + 1);
+      for (let i = 0; i <= numSteps; i++) {
+        const s = i * this.step;
+        const cove = evalCoastalCoveFactor(s);
+        if (cove < 0.46) {
+          kindMask[i] = 2; // каменный парапет вдоль скального обрыва (как на референсе 3!)
+        } else if ((cove < 0.72 && Math.abs(rawCurv[i]) >= 0.0075) || Math.abs(rawCurv[i]) >= 0.0125) {
+          kindMask[i] = 1; // стальной W-отбойник на виражах
+        }
+      }
+      // Подходы к эстакадам (18 м до и после)
+      for (const f of this.features) {
+        const b0 = Math.max(0, Math.floor((f.sStart - 18) / this.step));
+        const b1 = Math.min(numSteps, Math.ceil(f.sStart / this.step));
+        for (let j = b0; j <= b1; j++) if (kindMask[j] === 0) kindMask[j] = 1;
+        const a0 = Math.max(0, Math.floor(f.sEnd / this.step));
+        const a1 = Math.min(numSteps, Math.ceil((f.sEnd + 18) / this.step));
+        for (let j = a0; j <= a1; j++) if (kindMask[j] === 0) kindMask[j] = 1;
+      }
+      // Вычитаем сами эстакады (у них свои перила)
+      for (const f of this.features) {
+        const i0 = Math.max(0, Math.floor((f.sStart + 0.5) / this.step));
+        const i1 = Math.min(numSteps, Math.ceil((f.sEnd - 0.5) / this.step));
+        for (let j = i0; j <= i1; j++) kindMask[j] = 0;
+      }
+
+      let curVal = 0;
+      let startS = 0;
+      for (let i = 0; i <= numSteps; i++) {
+        if (kindMask[i] !== curVal) {
+          if (curVal > 0) {
+            const endS = (i - 1) * this.step;
+            if (endS - startS >= 6) {
+              this.guardrails.push({
+                sStart: startS,
+                sEnd: endS,
+                side: 1,
+                style: curVal === 2 ? 'stone' : 'metal',
+              });
+            }
+          }
+          curVal = kindMask[i];
+          startS = i * this.step;
+        }
+      }
+      if (curVal > 0 && numSteps * this.step - startS >= 6) {
+        this.guardrails.push({
+          sStart: startS,
+          sEnd: numSteps * this.step,
+          side: 1,
+          style: curVal === 2 ? 'stone' : 'metal',
+        });
+      }
+      // Притягиваем края парапетов/отбойников к концам эстакад
+      for (const g of this.guardrails) {
+        for (const f of this.features) {
+          if (f.sStart >= g.sEnd && f.sStart - g.sEnd <= 4.5) g.sEnd = f.sStart;
+          if (g.sStart >= f.sEnd && g.sStart - f.sEnd <= 4.5) g.sStart = f.sEnd;
+        }
+      }
+    }
   }
 
   public sampleAtS(s: number): TrackSample {
@@ -711,13 +1028,14 @@ export class RallyTrack {
     const lateralOffset = ex * exact.right.x + ez * exact.right.z;
 
     const feature = this.getFeatureAtS(exactS);
-    const hCenter = evalCrossSectionHeight(exactS, lateralOffset, this.season, this.location, feature, false);
+    const hlArg = this.location === 'coastal' ? this.headlands : undefined;
+    const hCenter = evalCrossSectionHeight(exactS, lateralOffset, this.season, this.location, feature, false, hlArg);
     const hDelta = 0.85;
-    const hRight = evalCrossSectionHeight(exactS, lateralOffset + hDelta, this.season, this.location, feature, false);
-    const hLeft = evalCrossSectionHeight(exactS, lateralOffset - hDelta, this.season, this.location, feature, false);
-    const snowDepth = evalSnowDepth(lateralOffset, this.season, this.location);
+    const hRight = evalCrossSectionHeight(exactS, lateralOffset + hDelta, this.season, this.location, feature, false, hlArg);
+    const hLeft = evalCrossSectionHeight(exactS, lateralOffset - hDelta, this.season, this.location, feature, false, hlArg);
+    const snowDepth = evalSnowDepth(lateralOffset, this.season, this.location, exactS);
 
-    // Зимой в лесу машина продавливает рыхлый сугроб; на серпантине и осенью идёт по твёрдому основанию
+    // Зимой в лесу машина продавливает рыхлый сугроб; на серпантине и побережье идёт по твёрдому основанию
     const rawSupport = (hCenter * 0.55 + (hLeft + hRight) * 0.225);
     const snowSink =
       this.location === 'forest' && this.season === 'winter' && snowDepth > 0.01
@@ -726,7 +1044,8 @@ export class RallyTrack {
     const hSupport = rawSupport - snowSink;
 
     const terrainSlopeLat =
-      this.location === 'mountain' && feature?.kind === 'bridge'
+      (this.location === 'mountain' && feature?.kind === 'bridge') ||
+      (this.location === 'coastal' && feature?.kind === 'viaduct')
         ? 0
         : ((hRight - hLeft) / (2 * hDelta)) * (this.season === 'winter' ? 1.0 - snowDepth * 0.58 : 0.85);
 

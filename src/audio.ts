@@ -234,6 +234,14 @@ export class RallyAudioEngine {
   private barrierScrapeGain: GainNode | null = null;
   private lastBarrierHitTime = 0;
 
+  // Акустика прибрежной трассы: шум океанского прибоя с двойным LFO + редкие крики чаек
+  private oceanSurfGain: GainNode | null = null;
+  private oceanFoamGain: GainNode | null = null;
+  private oceanSurfLfo1: OscillatorNode | null = null;
+  private oceanSurfLfo2: OscillatorNode | null = null;
+  private lastSeagullTime = 0;
+  private oceanSurfProx = 0;
+
   public muted = false;
   public volMaster = 0.78;
   public volEngine = 0.72;
@@ -682,6 +690,57 @@ export class RallyAudioEngine {
     scrapeSrc.start();
     this.barrierScrapeFilter = scrapeFlt;
     this.barrierScrapeGain = scrapeGain;
+
+    // 2j. Океанский прибой и пена волн для прибрежной трассы (двойное LFO-дыхание волн!)
+    const surfSrc = ctx.createBufferSource();
+    surfSrc.buffer = noiseBuf;
+    surfSrc.loop = true;
+    const surfBody = ctx.createBiquadFilter();
+    surfBody.type = 'lowpass';
+    surfBody.frequency.value = 340;
+    surfBody.Q.value = 0.65;
+    const surfSwellGain = ctx.createGain();
+    surfSwellGain.gain.value = 0.55;
+    const surfLfo1 = ctx.createOscillator();
+    surfLfo1.type = 'sine';
+    surfLfo1.frequency.value = 0.17;
+    const surfLfo1Depth = ctx.createGain();
+    surfLfo1Depth.gain.value = 0.28;
+    surfLfo1.connect(surfLfo1Depth).connect(surfSwellGain.gain);
+    surfLfo1.start();
+
+    const surfLfo2 = ctx.createOscillator();
+    surfLfo2.type = 'sine';
+    surfLfo2.frequency.value = 0.29;
+    const surfLfo2Depth = ctx.createGain();
+    surfLfo2Depth.gain.value = 0.15;
+    surfLfo2.connect(surfLfo2Depth).connect(surfSwellGain.gain);
+    surfLfo2.start();
+
+    const oceanSurfGain = ctx.createGain();
+    oceanSurfGain.gain.value = 0;
+
+    const foamSrc = ctx.createBufferSource();
+    foamSrc.buffer = noiseBuf;
+    foamSrc.loop = true;
+    const foamShelf = ctx.createBiquadFilter();
+    foamShelf.type = 'bandpass';
+    foamShelf.frequency.value = 1450;
+    foamShelf.Q.value = 0.7;
+    const oceanFoamGain = ctx.createGain();
+    oceanFoamGain.gain.value = 0;
+    const foamLfoDepth = ctx.createGain();
+    foamLfoDepth.gain.value = 0.18;
+    surfLfo1.connect(foamLfoDepth).connect(oceanFoamGain.gain);
+
+    surfSrc.connect(surfBody).connect(surfSwellGain).connect(oceanSurfGain).connect(master);
+    foamSrc.connect(foamShelf).connect(oceanFoamGain).connect(oceanSurfGain);
+    surfSrc.start();
+    foamSrc.start();
+    this.oceanSurfGain = oceanSurfGain;
+    this.oceanFoamGain = oceanFoamGain;
+    this.oceanSurfLfo1 = surfLfo1;
+    this.oceanSurfLfo2 = surfLfo2;
 
     // === 3. ЗАГРУЗКА РЕАЛЬНЫХ СЭМПЛОВ ДВОРНИКОВ (/audio/wiper.ogg) И ЖЁСТКОГО УДАРА МЕТАЛЛА (/audio/crash.ogg) ===
     if (!this.assetsLoading) {
@@ -1196,12 +1255,13 @@ export class RallyAudioEngine {
     clash.start(now, Math.random() * 1.5, 0.14);
   }
 
-  /** Обновляет акустику окружения горного серпантина: эхо тоннеля, перестук досок моста, шум водопада */
+  /** Обновляет акустику окружения: эхо тоннеля, перестук досок моста, шум водопада, прибой океана и чайки */
   public setEnvironmentFactors(
     tunnelFactor: number,
     bridgeFactor: number,
     waterfallProximity: number,
     speedKmh: number,
+    oceanSurfProximity = 0,
   ): void {
     if (!this.ctx || this.muted) return;
     const now = this.ctx.currentTime;
@@ -1220,6 +1280,47 @@ export class RallyAudioEngine {
       const camMul = this.cameraMode === 'cockpit' ? 0.65 : 1.0;
       const wAmp = waterfallProximity * 0.34 * (1 - tunnelFactor * 0.72) * camMul;
       this.waterfallGain.gain.setTargetAtTime(wAmp, now, 0.12);
+    }
+    this.oceanSurfProx = Math.max(0, Math.min(1, oceanSurfProximity));
+    if (this.oceanSurfGain && this.oceanFoamGain) {
+      const camMul = this.cameraMode === 'cockpit' ? 0.48 : 1.0;
+      const surfAmp = this.oceanSurfProx * 0.24 * (1 - tunnelFactor * 0.78) * camMul;
+      this.oceanSurfGain.gain.setTargetAtTime(surfAmp, now, 0.18);
+      this.oceanFoamGain.gain.setTargetAtTime(this.oceanSurfProx * 0.22 * camMul, now, 0.18);
+    }
+    if (
+      this.oceanSurfProx > 0.35 &&
+      !this.muted &&
+      this.masterGain &&
+      this.oceanSurfLfo1 &&
+      this.oceanSurfLfo2 &&
+      now - this.lastSeagullTime > 11 + Math.random() * 7
+    ) {
+      this.lastSeagullTime = now;
+      const camMul = this.cameraMode === 'cockpit' ? 0.42 : 0.85;
+      const baseVol = (0.022 + Math.random() * 0.018) * this.oceanSurfProx * camMul;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.value = 1520;
+      bp.Q.value = 2.6;
+      bp.connect(this.masterGain);
+      const calls = Math.random() < 0.45 ? 2 : 1;
+      for (let ci = 0; ci < calls; ci++) {
+        const t0 = now + ci * 0.48;
+        const osc = this.ctx.createOscillator();
+        const og = this.ctx.createGain();
+        osc.type = 'sawtooth';
+        const fHi = 1680 + Math.random() * 190;
+        const fLo = 1120 + Math.random() * 160;
+        osc.frequency.setValueAtTime(fHi, t0);
+        osc.frequency.exponentialRampToValueAtTime(fLo, t0 + 0.38);
+        og.gain.setValueAtTime(0.0001, t0);
+        og.gain.linearRampToValueAtTime(baseVol, t0 + 0.07);
+        og.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.41);
+        osc.connect(og).connect(bp);
+        osc.start(t0);
+        osc.stop(t0 + 0.43);
+      }
     }
   }
 

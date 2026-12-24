@@ -175,6 +175,10 @@
       .card p.lead { font-size: 13px; color: var(--muted); line-height: 1.5; margin-bottom: 18px; }
 
       .mode-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 16px; }
+      #locationGrid { grid-template-columns: repeat(3, 1fr); }
+      @media (max-width: 640px) {
+        #locationGrid { grid-template-columns: 1fr; }
+      }
       .mode-btn {
         text-align: left; padding: 14px; border-radius: 13px; cursor: pointer;
         background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.14);
@@ -356,6 +360,10 @@
             <div class="m-title">🏔️ Горный серпантин</div>
             <div class="m-desc">Скалы и обрыв с отбойниками, водопады, деревянные мосты и тоннели.</div>
           </button>
+          <button class="mode-btn location-btn" data-location="coastal">
+            <div class="m-title">🌊 Побережье</div>
+            <div class="m-desc">Океан с прибоем, маяк на мысу, эстакады над волнами и домики на склоне.</div>
+          </button>
         </div>
         <div class="mode-grid" id="seasonGrid" style="margin-bottom:10px;">
           <button class="mode-btn season-btn" data-season="autumn">
@@ -433,6 +441,7 @@
           <div class="tod-presets" id="locationPresets" style="margin-bottom:10px;">
             <button type="button" class="tod-btn active" data-location="forest">🌲 Лесная трасса</button>
             <button type="button" class="tod-btn" data-location="mountain">🏔️ Горный серпантин</button>
+            <button type="button" class="tod-btn" data-location="coastal">🌊 Побережье</button>
           </div>
           <div class="tod-presets" id="seasonPresets" style="margin-bottom:10px;">
             <button type="button" class="tod-btn" data-season="autumn">🍁 Осень · Лето</button>

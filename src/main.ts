@@ -239,7 +239,11 @@ let showHands = false; // Чистый BMW M-руль по умолчанию; �
 
 let currentMode: GameMode = window.location.hash.startsWith('#sprint') ? 'sprint' : 'rally';
 let currentSeason: Season = window.location.hash.includes('autumn') ? 'autumn' : 'winter';
-let currentLocation: TrackLocation = window.location.hash.includes('mountain') ? 'mountain' : 'forest';
+let currentLocation: TrackLocation = window.location.hash.includes('coastal')
+  ? 'coastal'
+  : window.location.hash.includes('mountain')
+    ? 'mountain'
+    : 'forest';
 let currentSeed = parseHashSeed() ?? 201434;
 let phase: GamePhase = 'lobby';
 let cameraMode: CameraMode = 'cockpit';
@@ -601,14 +605,19 @@ function applyBlizzard(val: number): void {
 function syncSeasonUi(): void {
   const isAutumn = currentSeason === 'autumn';
   const isMountain = currentLocation === 'mountain';
-  pillLocationEl.textContent = isMountain ? '🏔️ Серпантин' : '🌲 Лес';
+  const isCoastal = currentLocation === 'coastal';
+  pillLocationEl.textContent = isCoastal ? '🌊 Побережье' : isMountain ? '🏔️ Серпантин' : '🌲 Лес';
   pillSeasonEl.textContent = isAutumn ? '🍁 Осень/Лето' : '❄️ Зима';
   const badgeEl = document.getElementById('lobbyBadge');
   const leadEl = document.getElementById('lobbyLead');
   const lblPrecip = document.getElementById('lblPrecip');
   const lblWind = document.getElementById('lblWind');
   if (badgeEl) {
-    if (isMountain) {
+    if (isCoastal) {
+      badgeEl.textContent = isAutumn
+        ? '+22°C · BMW M4 Competition (RWD) · Прибрежное шоссе'
+        : '−3°C · BMW M4 Competition (RWD) · Зимнее побережье';
+    } else if (isMountain) {
       badgeEl.textContent = isAutumn
         ? '+14°C · BMW M4 Competition (RWD) · Горный серпантин'
         : '−6°C · BMW M4 Competition (RWD) · Зимний серпантин';
@@ -619,7 +628,10 @@ function syncSeasonUi(): void {
     }
   }
   if (leadEl) {
-    if (isMountain) {
+    if (isCoastal) {
+      leadEl.innerHTML =
+        'Заднеприводная BMW M4 Competition на <b>прибрежной трассе</b>: живой океан с прибоем и морскими скалами, каменные парапеты, эстакады над волнами, маяк на мысу и домики на зелёных склонах. Камера — клавиша <b>C</b>.';
+    } else if (isMountain) {
       leadEl.innerHTML =
         'Заднеприводная BMW M4 Competition на <b>горном серпантине</b>: затяжные дуги и шпильки с отбойниками над обрывом, деревянные мосты у водопадов и каменные тоннели с эхом выхлопа. Камера — клавиша <b>C</b>.';
     } else {
@@ -939,7 +951,13 @@ document.querySelectorAll<HTMLButtonElement>('#locationPresets .tod-btn').forEac
   });
 });
 pillLocationEl.addEventListener('click', () => {
-  applyLocation(currentLocation === 'forest' ? 'mountain' : 'forest', true);
+  const next: TrackLocation =
+    currentLocation === 'forest'
+      ? 'mountain'
+      : currentLocation === 'mountain'
+        ? 'coastal'
+        : 'forest';
+  applyLocation(next, true);
 });
 document.querySelectorAll<HTMLButtonElement>('.season-btn').forEach((btn) => {
   btn.addEventListener('click', () => {
@@ -1347,7 +1365,7 @@ function tick(now: number): void {
         dt,
       );
     }
-    bmwCar.setDryDriftSmoke(currentLocation === 'mountain' && currentSeason === 'autumn' && snowIntensity < 0.15);
+    bmwCar.setDryDriftSmoke((currentLocation === 'mountain' || currentLocation === 'coastal') && currentSeason === 'autumn' && snowIntensity < 0.15);
     if (state.suspensionBump > 0.18) {
       shakeAmp = Math.max(shakeAmp, state.suspensionBump * 0.45);
       audio.playSnowThump(state.suspensionBump * 0.45);
@@ -1423,7 +1441,13 @@ function tick(now: number): void {
       pillLightsEl.classList.toggle('on', lightsOn);
       pillLightsEl.textContent = lightsOn ? 'L: Ближний' : 'L: Фары выкл';
     }
-    audio.setEnvironmentFactors(envNow.tunnelFactor, envNow.bridgeFactor, envNow.waterfallProximity, state.speedKmh);
+    audio.setEnvironmentFactors(
+      envNow.tunnelFactor,
+      envNow.bridgeFactor,
+      envNow.waterfallProximity,
+      state.speedKmh,
+      envNow.oceanSurfProximity ?? 0,
+    );
 
     const curBlizGust = blizzardIntensity * world.getWindGust();
     audio.update(

@@ -1,0 +1,34 @@
+# Прибрежный маяк (Z-up в Bob -> автоматический экспорт Y-up GLB для Three.js)
+base = polygon(8, 3.2, 2.4, z0=0)
+  | bevel(top_rim, 0.16, segs=2)
+  | mat("concrete", color="#7a766e", roughness=0.90)
+
+tower_white = cone(2.35, 1.52, 11.2, segs=24, z0=2.1)
+  | mat("ceramic", color="#f2efe8", roughness=0.65)
+
+stripe_low = cone(2.16, 2.02, 1.8, segs=24, z0=5.1)
+  | mat(color="#c92a22", roughness=0.55)
+
+stripe_high = cone(1.88, 1.74, 1.7, segs=24, z0=8.9)
+  | mat(color="#c92a22", roughness=0.55)
+
+_rail_post = cyl(0.04, 0.90, segs=8, z0=13.25)
+gallery = cyl(2.02, 0.36, segs=24, z0=13.0)
+  | add(torus(1.90, 0.055, segs=24, at=(0, 0, 14.12)))
+  | add(torus(1.90, 0.04, segs=24, at=(0, 0, 13.72)))
+  | add(_rail_post, at=[(1.90 * cos(radians(i * 30)), 1.90 * sin(radians(i * 30)), 0) for i in range(12)])
+  | mat("steel", color="#242a32", metallic=0.78, roughness=0.36)
+
+lantern_glass = cyl(1.22, 2.15, segs=20, z0=13.30)
+  | mat("glass", color="#d8f2ff", roughness=0.10)
+
+beacon_core = sphere(0.50, segs=16, rings=10, at=(0, 0, 14.38))
+  | mat("neon", color="#fff2b2", emission=6)
+
+cupola = cone(1.52, 0.12, 1.35, segs=20, z0=15.35)
+  | add(cyl(0.055, 1.15, segs=10, z0=16.55))
+  | add(sphere(0.11, segs=10, rings=8, at=(0, 0, 17.72)))
+  | mat(color="#b82820", metallic=0.35, roughness=0.45)
+
+door_frame = box(0.96, 0.45, 2.0, z0=2.3, at=(0, 2.25, 0))
+  | mat("walnut", color="#4e311d", roughness=0.78)

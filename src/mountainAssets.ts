@@ -13,6 +13,7 @@ export interface MountainEnvFactors {
   bridgeFactor: number;
   waterfallProximity: number;
   tunnelLampLight: number;
+  oceanSurfProximity?: number;
 }
 
 export interface MountainStructuresController {

@@ -1,10 +1,14 @@
 import * as THREE from 'three';
 import {
+  COASTAL_CLIFF_TOE_LAT,
+  COASTAL_VIADUCT_RAIL_LAT,
+  evalCoastalCoveFactor,
   MOUNTAIN_BRIDGE_RAIL_LAT,
   MOUNTAIN_CLIFF_TOE_LAT,
   MOUNTAIN_TUNNEL_WALL_LAT,
   RallyTrack,
   ROAD_HALF_WIDTH,
+  SEA_LEVEL_Y,
   SNOWBANK_MAX_LAT,
 } from './track';
 import type { TrackProjection } from './track';
@@ -535,7 +539,8 @@ export class RallyCarPhysics {
         }
       }
 
-      if (this.track.location === 'mountain') {
+      if (this.track.location === 'mountain' || this.track.location === 'coastal') {
+        const isCoastal = this.track.location === 'coastal';
         const feat = this.track.getFeatureAtS(proj.s);
         // Точная боковая полуширина ориентированного габарита BMW M4 (OBB) относительно оси дороги
         const relYaw = s.heading - proj.sample.heading;
@@ -543,25 +548,48 @@ export class RallyCarPhysics {
           2.36,
           Math.abs(Math.cos(relYaw)) * 0.98 + Math.abs(Math.sin(relYaw)) * 2.32,
         );
-        const leftWallLat =
-          feat?.kind === 'bridge'
-            ? MOUNTAIN_BRIDGE_RAIL_LAT
-            : feat?.kind === 'tunnel'
-              ? MOUNTAIN_TUNNEL_WALL_LAT
-              : MOUNTAIN_CLIFF_TOE_LAT;
-        const leftLimit: { lat: number; kind: 'wood' | 'rock' } = {
-          lat: Math.min(-1.15, -leftWallLat + 0.06 + carHalfLat),
-          kind: feat?.kind === 'bridge' ? 'wood' : 'rock',
-        };
-        const guardWallLat = this.track.getGuardrailWallLatAtS(proj.s, proj.lateralOffset);
-        const rightLimit: { lat: number; kind: 'metal' | 'wood' | 'rock' } | null =
-          feat?.kind === 'bridge'
-            ? { lat: Math.max(1.15, MOUNTAIN_BRIDGE_RAIL_LAT - 0.06 - carHalfLat), kind: 'wood' }
-            : feat?.kind === 'tunnel'
-              ? { lat: Math.max(1.15, MOUNTAIN_TUNNEL_WALL_LAT - 0.06 - carHalfLat), kind: 'rock' }
-              : guardWallLat !== null
-                ? { lat: Math.max(1.15, guardWallLat - 0.06 - carHalfLat), kind: 'metal' }
+        let leftLimit: { lat: number; kind: 'metal' | 'wood' | 'rock' };
+        let rightLimit: { lat: number; kind: 'metal' | 'wood' | 'rock' } | null;
+
+        if (isCoastal) {
+          const cove = evalCoastalCoveFactor(proj.s);
+          if (feat?.kind === 'viaduct') {
+            leftLimit = { lat: Math.min(-1.15, -COASTAL_VIADUCT_RAIL_LAT + 0.06 + carHalfLat), kind: 'metal' };
+            rightLimit = { lat: Math.max(1.15, COASTAL_VIADUCT_RAIL_LAT - 0.06 - carHalfLat), kind: 'metal' };
+          } else {
+            const leftWallLat = cove < 0.55 ? COASTAL_CLIFF_TOE_LAT : ROAD_HALF_WIDTH + 3.2;
+            leftLimit = { lat: Math.min(-1.15, -leftWallLat + 0.06 + carHalfLat), kind: 'rock' };
+            const guardSpan = this.track.getGuardrailSpanAtS(proj.s);
+            const guardWallLat = this.track.getGuardrailWallLatAtS(proj.s, proj.lateralOffset);
+            rightLimit =
+              guardWallLat !== null
+                ? {
+                    lat: Math.max(1.15, guardWallLat - 0.06 - carHalfLat),
+                    kind: guardSpan?.style === 'stone' ? 'rock' : 'metal',
+                  }
                 : null;
+          }
+        } else {
+          const leftWallLat =
+            feat?.kind === 'bridge'
+              ? MOUNTAIN_BRIDGE_RAIL_LAT
+              : feat?.kind === 'tunnel'
+                ? MOUNTAIN_TUNNEL_WALL_LAT
+                : MOUNTAIN_CLIFF_TOE_LAT;
+          leftLimit = {
+            lat: Math.min(-1.15, -leftWallLat + 0.06 + carHalfLat),
+            kind: feat?.kind === 'bridge' ? 'wood' : 'rock',
+          };
+          const guardWallLat = this.track.getGuardrailWallLatAtS(proj.s, proj.lateralOffset);
+          rightLimit =
+            feat?.kind === 'bridge'
+              ? { lat: Math.max(1.15, MOUNTAIN_BRIDGE_RAIL_LAT - 0.06 - carHalfLat), kind: 'wood' }
+              : feat?.kind === 'tunnel'
+                ? { lat: Math.max(1.15, MOUNTAIN_TUNNEL_WALL_LAT - 0.06 - carHalfLat), kind: 'rock' }
+                : guardWallLat !== null
+                  ? { lat: Math.max(1.15, guardWallLat - 0.06 - carHalfLat), kind: 'metal' }
+                  : null;
+        }
 
         let hitOccurred = false;
         let hitSide: -1 | 1 = 1;
@@ -624,8 +652,13 @@ export class RallyCarPhysics {
             );
           }
           s.projection = this.track.project(s.pos, proj.index);
-        } else if (!rightLimit && proj.lateralOffset > ROAD_HALF_WIDTH + 3.0) {
-          // Безопасный возврат на ось дороги при падении с открытого обрыва без отбойника
+        } else if (
+          !rightLimit &&
+          (isCoastal
+            ? s.pos.y < SEA_LEVEL_Y - 0.30 || proj.lateralOffset > ROAD_HALF_WIDTH + 24.0
+            : proj.lateralOffset > ROAD_HALF_WIDTH + 3.0)
+        ) {
+          // Безопасный возврат на ось дороги при падении с открытого обрыва или съезде глубоко в океан!
           s.pos.copy(proj.sample.pos);
           s.projection = this.track.project(s.pos, proj.index);
           s.pos.y = s.projection.groundY;
