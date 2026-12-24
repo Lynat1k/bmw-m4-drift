@@ -514,7 +514,7 @@ function saveSprintRecord(timeSec: number, avgKmh: number): boolean {
 }
 
 function renderRecords(): void {
-  const recs = loadRecords();
+  const recs = loadRecords().slice(0, 3);
   if (recs.length === 0) {
     recordsListEl.innerHTML = '<div class="rec-empty">Пока нет финишей — проедьте 2500 м!</div>';
     return;
@@ -654,6 +654,14 @@ function syncSeasonUi(): void {
   document.querySelectorAll<HTMLButtonElement>('#seasonPresets .tod-btn').forEach((b) => {
     b.classList.toggle('active', b.dataset.season === currentSeason);
   });
+  document.querySelectorAll<HTMLImageElement>('img.track-thumb[data-thumb-loc]').forEach((img) => {
+    const loc = img.dataset.thumbLoc;
+    if (!loc) return;
+    const nextSrc = `./previews/${loc}-${currentSeason}.jpg`;
+    if (img.getAttribute('src') !== nextSrc) {
+      img.setAttribute('src', nextSrc);
+    }
+  });
   applyBlizzard(blizzardIntensity);
 }
 
@@ -727,6 +735,13 @@ function rebuildRun(mode: GameMode, seed?: number): void {
   impactFovKick = 0;
   impactFlash = 0;
   cinematicPass.uniforms.uImpactFlash.value = 0;
+  if (phase === 'lobby') {
+    setupLobbyShowcase();
+  } else {
+    lobbyPreviewActive = false;
+    bmwCar.updateWheels(0, 0, 0);
+    setCameraMode(cameraMode);
+  }
   syncCarTransform();
 }
 
@@ -735,14 +750,22 @@ function setPhase(next: GamePhase): void {
   lobbyOverlay.classList.toggle('hidden', phase !== 'lobby');
   pauseOverlay.classList.toggle('hidden', phase !== 'paused');
   finishOverlay.classList.toggle('hidden', phase !== 'finished');
-  if (phase === 'playing') {
+  if (phase === 'lobby') {
+    setupLobbyShowcase();
+  } else if (phase === 'playing') {
+    lobbyPreviewActive = false;
+    hudEl.classList.toggle('hidden', hudHidden);
     settingsOverlay.classList.add('hidden');
     stereoOverlay.classList.add('hidden');
+    bmwCar.updateWheels(0, 0, 0);
+    setCameraMode(cameraMode);
     audio.ensureStarted();
   }
 }
 
 function startDrive(): void {
+  phase = 'playing';
+  lobbyPreviewActive = false;
   rebuildRun(currentMode, currentMode === 'sprint' ? 201434 : currentSeed);
   setPhase('playing');
 }
@@ -774,6 +797,13 @@ window.addEventListener('keydown', (e) => {
     if (phase === 'playing') setPhase('paused');
     else if (phase === 'paused') setPhase('playing');
   } else if (code === 'KeyR' && (phase === 'playing' || phase === 'paused' || phase === 'finished')) {
+    startDrive();
+  } else if (
+    code === 'Enter' &&
+    phase === 'lobby' &&
+    settingsOverlay.classList.contains('hidden') &&
+    stereoOverlay.classList.contains('hidden')
+  ) {
     startDrive();
   } else if (code === 'KeyE') {
     wipersOn = !wipersOn;
@@ -1189,6 +1219,37 @@ function drawMinimap(): void {
   mmCtx.fill();
 }
 
+// === ШОУРУМ-КАМЕРА ДЛЯ СТАРТОВОГО ЭКРАНА ===
+let lobbyCamPhase = 0;
+let lobbyPreviewActive = false;
+
+function getLobbyShowcaseS(): number {
+  if (currentLocation === 'coastal') {
+    return track.headlands.length > 0 ? Math.max(30, track.headlands[0] - 95) : 150;
+  }
+  if (currentLocation === 'mountain') {
+    const bridge = track.features.find((f) => f.kind === 'bridge');
+    return bridge ? Math.max(24, bridge.sStart - 16) : 210;
+  }
+  return 68;
+}
+
+function setupLobbyShowcase(): void {
+  hudEl.classList.add('hidden');
+  lobbyPreviewActive = true;
+  physics.teleport(getLobbyShowcaseS(), -0.25);
+  chaseHeadingSmooth = physics.state.heading;
+  chaseCamYSmooth = physics.state.pos.y;
+  chaseSlopeSmooth = physics.state.projection.sample.slope;
+  chaseCamInitialized = true;
+  cockpit.root.visible = false;
+  bmwCar.setInteriorMode(false);
+  world.setShadowFocus(false);
+  scene.add(camera);
+  bmwCar.updateWheels(0, 0, -0.24);
+  syncCarTransform();
+}
+
 // === СИНХРОНИЗАЦИЯ ПОЛОЖЕНИЯ МАШИНЫ И КАМЕРЫ ===
 let manualLookLocked = false;
 
@@ -1202,6 +1263,34 @@ function syncCarTransform(dt = 0.016): void {
   carRoot.rotation.x = pitchSlope + s.bodyPitch;
   // Крен кузова = динамический крен в повороте + физический наклон на склоне сугроба!
   carRoot.rotation.z = s.bodyRoll + s.terrainRoll;
+
+  if (phase === 'lobby' && lobbyPreviewActive) {
+    lobbyCamPhase += dt * 0.22;
+    const carFx = -Math.sin(s.heading);
+    const carFz = Math.cos(s.heading);
+    const carRx = -Math.cos(s.heading);
+    const carRz = -Math.sin(s.heading);
+    // Плавный кинематографичный маятник строго над полотном дороги / открытой правой стороной (не входит в левую скалу!)
+    const sway = Math.sin(lobbyCamPhase);
+    const along = -4.65 + (sway * 0.5 + 0.5) * 0.85;
+    const lateral = 2.05 + 0.55 * Math.cos(lobbyCamPhase * 0.82);
+    const camH = 1.28 + 0.16 * Math.sin(lobbyCamPhase * 0.7);
+    camera.position.set(
+      s.pos.x + carFx * along + carRx * lateral,
+      s.pos.y + camH,
+      s.pos.z + carFz * along + carRz * lateral,
+    );
+    camera.lookAt(
+      s.pos.x + carFx * 5.2 - carRx * 0.15,
+      s.pos.y + 0.92,
+      s.pos.z + carFz * 5.2 - carRz * 0.15,
+    );
+    if (Math.abs(camera.fov - 46) > 0.05) {
+      camera.fov = 46;
+      camera.updateProjectionMatrix();
+    }
+    return;
+  }
 
   const sx = (Math.random() - 0.5) * shakeAmp * 0.068;
   const sy = (Math.random() - 0.5) * shakeAmp * 0.062;
@@ -1303,7 +1392,11 @@ function syncCarTransform(dt = 0.016): void {
   }
 }
 
-syncCarTransform();
+if (phase === 'lobby') {
+  setupLobbyShowcase();
+} else {
+  syncCarTransform();
+}
 
 // === ГЛАВНЫЙ ЦИКЛ ===
 let lastTime = performance.now();
@@ -1625,8 +1718,8 @@ function tick(now: number): void {
     }
   }
 
-  // В режиме салона обновляем 3 живых зеркала (левое, правое, салонное)
-  if (cameraMode === 'cockpit') {
+  // В режиме салона обновляем 3 живых зеркала (левое, правое, салонное) — в лобби салон скрыт!
+  if (cameraMode === 'cockpit' && phase !== 'lobby') {
     cockpit.renderMirrors(renderer, scene, bmwCar.root);
   }
 
@@ -1705,6 +1798,9 @@ requestAnimationFrame(tick);
   setWiperPhase: (rad: number) => {
     cockpit.setWiperPhaseForTest(rad);
     composer.render();
+  },
+  setLobbyPreviewPaused: (active: boolean) => {
+    lobbyPreviewActive = active;
   },
   isBmwReady: () => bmwCar.ready,
   getGlassStats: () => bmwCar.geoInfo.stats,
