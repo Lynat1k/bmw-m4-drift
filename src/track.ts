@@ -105,6 +105,28 @@ export function evalCoastalHeadlandFactor(s: number, headlands?: readonly number
   return best;
 }
 
+/** Плавный фактор морской эстакады (0..1) с пологими скальными устоями на торцах */
+export function evalCoastalViaductFactor(
+  s: number,
+  features?: readonly MountainFeatureSpan[],
+): number {
+  if (!features || features.length === 0) return 0;
+  let best = 0;
+  const ramp = 22.0;
+  for (let i = 0; i < features.length; i++) {
+    const f = features[i];
+    if (f.kind !== 'viaduct') continue;
+    const s0 = f.sStart - 2.0;
+    const s1 = f.sEnd + 2.0;
+    if (s > s0 && s < s1) {
+      const u = Math.max(0, Math.min(1, Math.min((s - s0) / ramp, (s1 - s) / ramp)));
+      const bell = u * u * (3 - 2 * u);
+      if (bell > best) best = bell;
+    }
+  }
+  return best;
+}
+
 /**
  * Единая детерминированная функция рельефа поперечного профиля трассы:
  * используется одновременно для генерации 3D-ландшафта дороги/обочин И для физики подвески/крена машины!
@@ -118,6 +140,7 @@ export function evalCrossSectionHeight(
   feature: MountainFeatureSpan | null = null,
   forTerrainMesh = false,
   headlands?: readonly number[],
+  features?: readonly MountainFeatureSpan[],
 ): number {
   const absLat = Math.abs(lateralOffset);
   const side = lateralOffset >= 0 ? 1 : -1;
@@ -125,24 +148,14 @@ export function evalCrossSectionHeight(
   if (location === 'coastal') {
     const roadY = evalCoastalRoadHeight(s);
     const cove = evalCoastalCoveFactor(s);
+    const featList = features ?? (feature ? [feature] : undefined);
 
-    if (feature?.kind === 'viaduct') {
-      if (!forTerrainMesh && absLat <= ROAD_HALF_WIDTH + 0.48) {
-        // Ровный бетонный настил эстакады с едва ощутимым деформационным швом
-        return 0.025 + Math.sin(s * 0.55) * 0.002;
-      }
-      if (forTerrainMesh) {
-        if (lateralOffset > -2.5) {
-          // Под эстакадой — рифовое морское дно, чтобы прибой и волны заходили прямо под опоры моста!
-          return -roadY - 5.5 + Math.sin(s * 0.19 + lateralOffset * 0.35) * 0.45;
-        }
-        const dLeft = -lateralOffset - 2.5;
-        const r1 = 1.0 - Math.abs(Math.sin(s * 0.08 + dLeft * 0.28));
-        return Math.min(30, Math.pow(dLeft, 0.88) * 2.5) + (r1 - 0.5) * 2.1;
-      }
+    if (!forTerrainMesh && feature?.kind === 'viaduct' && absLat <= ROAD_HALF_WIDTH + 0.48) {
+      // Ровный бетонный настил эстакады с едва ощутимым деформационным швом
+      return 0.025 + Math.sin(s * 0.55) * 0.002;
     }
 
-    if (absLat <= ROAD_HALF_WIDTH) {
+    if (!forTerrainMesh && absLat <= ROAD_HALF_WIDTH) {
       const u = absLat / ROAD_HALF_WIDTH;
       const crown = (1 - u * u) * 0.042;
       const waveAmp = season === 'autumn' ? 0.008 : 0.015;
@@ -150,10 +163,20 @@ export function evalCrossSectionHeight(
       return crown + wave;
     }
 
-    // Левая сторона (-right): зелёный склон горы со скальными срезами на мысах и террасами под домики в бухтах
-    if (lateralOffset < -ROAD_HALF_WIDTH) {
-      const d = -lateralOffset - ROAD_HALF_WIDTH;
-      const ditch = -Math.exp(-Math.pow((d - 0.45) / 0.42, 2)) * 0.14;
+    const vBell = forTerrainMesh ? evalCoastalViaductFactor(s, featList) : 0;
+
+    if (forTerrainMesh && absLat <= ROAD_HALF_WIDTH && vBell <= 0.0001) {
+      const u = absLat / ROAD_HALF_WIDTH;
+      const crown = (1 - u * u) * 0.042;
+      const waveAmp = season === 'autumn' ? 0.008 : 0.015;
+      const wave = Math.sin(s * 0.08 + lateralOffset * 0.28) * waveAmp;
+      return crown + wave;
+    }
+
+    // Левая сторона (-right): зелёный склон горы со скальными срезами; на эстакаде плавно уходит под воду и поднимается за ней сплошной скалой!
+    if (lateralOffset < 0) {
+      const d = Math.max(0, -lateralOffset - ROAD_HALF_WIDTH);
+      const ditch = d > 0 ? -Math.exp(-Math.pow((d - 0.45) / 0.42, 2)) * 0.14 : 0;
       const r1 = 1.0 - Math.abs(Math.sin(s * 0.072 + d * 0.27));
       const r2 = 1.0 - Math.abs(Math.sin(s * 0.18 - d * 0.52 + 0.9));
       const cliffRidged = ((r1 * r1 - 0.5) * 2.4 + (r2 - 0.5) * 1.1) * Math.min(1, d / 2.6);
@@ -166,14 +189,26 @@ export function evalCrossSectionHeight(
       const terracedH = slopeRise * (1.0 - villageShelf * 0.42) + Math.sin(s * 0.045 + d * 0.14) * 0.65 * Math.min(1, d / 4.0);
 
       const landBlend = THREE.MathUtils.smoothstep(cove, 0.25, 0.72);
-      return ditch + THREE.MathUtils.lerp(Math.max(0, cliffH), Math.max(0, terracedH), landBlend);
+      const normalLeftRelY =
+        d <= 0.0001
+          ? 0
+          : ditch + THREE.MathUtils.lerp(Math.max(0, cliffH), Math.max(0, terracedH), landBlend);
+
+      if (vBell > 0.0001) {
+        const seabedRelY = -roadY - 4.8 + Math.sin(s * 0.19 + lateralOffset * 0.35) * 0.40;
+        const dCliff = Math.max(0, d - 9.5);
+        const r1v = 1.0 - Math.abs(Math.sin(s * 0.072 + dCliff * 0.27));
+        const r2v = 1.0 - Math.abs(Math.sin(s * 0.18 - dCliff * 0.52 + 0.9));
+        const cragV = ((r1v * r1v - 0.5) * 2.4 + (r2v - 0.5) * 1.1) * Math.min(1, dCliff / 2.6);
+        const riseV = Math.min(roadY + 36.0, Math.pow(dCliff, 0.88) * 3.45);
+        const viaductLeftRelY = seabedRelY + riseV + cragV;
+        return THREE.MathUtils.lerp(normalLeftRelY, viaductLeftRelY, vBell);
+      }
+      return normalLeftRelY;
     }
 
-    // Правая сторона (+right): скалистый утёс / пляжная бухта / выступающий скалистый мыс с маяком
-    const d = lateralOffset - ROAD_HALF_WIDTH;
-    const headland = evalCoastalHeadlandFactor(s, headlands);
-
-    // 1) Высокий скальный утёс над прибоем
+    // Правая сторона (+right): скалистый утёс / пляжная бухта; на эстакаде плавно переходит в морское дно без обрывов!
+    const d = Math.max(0, lateralOffset - ROAD_HALF_WIDTH);
     const shoulderBluff = -Math.min(1.45, d) * 0.07;
     const bluffNoise =
       (Math.sin(s * 0.09 - d * 0.25) * 0.85 + Math.cos(s * 0.21 + d * 0.48) * 0.42) *
@@ -181,7 +216,6 @@ export function evalCrossSectionHeight(
     const bluffDrop = -Math.min(roadY + 11.5, Math.pow(Math.max(0, d - 1.45), 1.06) * 2.55);
     const bluffRelY = shoulderBluff + bluffDrop + bluffNoise;
 
-    // 2) Пологий песчано-галечный пляж в открытой бухте
     const beachRip = Math.sin(s * 0.12 + d * 0.35) * 0.12 * Math.min(1, d / 3.0);
     const beachRelY = Math.max(
       -roadY - 9.5,
@@ -189,21 +223,13 @@ export function evalCrossSectionHeight(
     );
 
     const baseOceanY = THREE.MathUtils.lerp(bluffRelY, beachRelY, cove);
-
-    // 3) Выступающий скалистый мыс (d = 4..28 м на высоте worldY ≈ +3.8..+4.6 м под маяк)
-    if (headland > 0.01) {
-      const shelfTargetRelY = Math.max(-roadY + 3.8, -roadY + 4.4 + Math.sin(s * 0.15 + d * 0.25) * 0.35);
-      const shelfMask =
-        d <= 22
-          ? THREE.MathUtils.smoothstep(d, 0.8, 4.5)
-          : Math.max(0, 1.0 - (d - 22) / 14.0);
-      const promontoryRelY =
-        d <= 34
-          ? THREE.MathUtils.lerp(baseOceanY, shelfTargetRelY, shelfMask * headland)
-          : THREE.MathUtils.lerp(baseOceanY, -roadY - 11.5, Math.min(1, (d - 34) / 18.0) * headland);
-      return promontoryRelY;
+    if (vBell > 0.0001) {
+      const seabedRelY =
+        -roadY - 5.2 - Math.min(6.5, d * 0.16) + Math.sin(s * 0.19 + lateralOffset * 0.35) * 0.40;
+      return THREE.MathUtils.lerp(baseOceanY, seabedRelY, vBell);
     }
 
+    void headlands;
     return baseOceanY;
   }
 
@@ -719,18 +745,18 @@ export class RallyTrack {
       }
       this.features.sort((a, b) => a.sStart - b.sStart);
 
-      // Мысы с маяками (первый виден уже в начале трассы около s ≈ 260..360 м!)
+      // Островные маяки далеко в море (первый виден уже в начале трассы около s ≈ 340..420 м!)
       const tooCloseToViaductOrHeadland = (sc: number): boolean => {
         for (const f of this.features) {
           if (sc >= f.sStart - 75 && sc <= f.sEnd + 75) return true;
         }
         for (const hs of this.headlands) {
-          if (Math.abs(sc - hs) < 520) return true;
+          if (Math.abs(sc - hs) < 680) return true;
         }
         return false;
       };
-      for (let sc = 260; sc < targetLen - 220; sc += 30) {
-        if (evalCoastalCoveFactor(sc) < 0.30 && !tooCloseToViaductOrHeadland(sc)) {
+      for (let sc = 340; sc < targetLen - 220; sc += 30) {
+        if (evalCoastalCoveFactor(sc) < 0.65 && !tooCloseToViaductOrHeadland(sc)) {
           this.headlands.push(sc);
           if (this.headlands.length >= 7) break;
         }

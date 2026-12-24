@@ -1633,10 +1633,11 @@ export function buildFogWorld(scene: THREE.Scene, track: RallyTrack): FogWorld {
   const isMountain = track.location === 'mountain';
   const isCoastal = track.location === 'coastal';
   const coastalHeadlands = isCoastal ? track.headlands : undefined;
+  const coastalFeatures = isCoastal ? track.features : undefined;
   const evalH = (s: number, lat: number) =>
-    evalCrossSectionHeight(s, lat, track.season, track.location, track.getFeatureAtS(s), false, coastalHeadlands);
+    evalCrossSectionHeight(s, lat, track.season, track.location, track.getFeatureAtS(s), false, coastalHeadlands, coastalFeatures);
   const evalHMesh = (s: number, lat: number) =>
-    evalCrossSectionHeight(s, lat, track.season, track.location, track.getFeatureAtS(s), true, coastalHeadlands);
+    evalCrossSectionHeight(s, lat, track.season, track.location, track.getFeatureAtS(s), true, coastalHeadlands, coastalFeatures);
   const inBridgeOrTunnel = (s: number, pad = 6): boolean => {
     for (let fi = 0; fi < track.features.length; fi++) {
       const f = track.features[fi];
@@ -2414,7 +2415,7 @@ export function buildFogWorld(scene: THREE.Scene, track: RallyTrack): FogWorld {
       const nearBridgeLeft = isInMountainBridge(sp.s, 12) && side === -1;
       const nearBridgeRight = isInMountainBridge(sp.s, 11) && side === 1;
       const nearTunnel = isInMountainTunnel(sp.s, 5);
-      const nearViaduct = isInCoastalViaduct(sp.s, 6);
+      const nearViaduct = isInCoastalViaduct(sp.s, 10);
       const coveHere = isCoastal ? evalCoastalCoveFactor(sp.s) : 0;
       if (nearBridgeLeft) continue;
 
@@ -2458,7 +2459,7 @@ export function buildFogWorld(scene: THREE.Scene, track: RallyTrack): FogWorld {
           const dist = ROAD_HALF_WIDTH + bandMinD + nextRand() * Math.max(1.0, bandMaxD - bandMinD);
           if (nearBridgeRight && dist < ROAD_HALF_WIDTH + 4.5) continue;
           if (nearTunnel && dist < ROAD_HALF_WIDTH + 8.5) continue;
-          if (isCoastal && nearViaduct && dist < ROAD_HALF_WIDTH + 6.5) continue;
+          if (isCoastal && nearViaduct && side === -1 && dist < ROAD_HALF_WIDTH + 15.5) continue;
 
           const jitterS = (nextRand() - 0.5) * 6.0;
           const lat = side * dist;

@@ -5,6 +5,7 @@ import {
   COASTAL_PARAPET_LAT,
   COASTAL_VIADUCT_RAIL_LAT,
   evalCoastalCoveFactor,
+  evalCoastalViaductFactor,
   evalCrossSectionHeight,
   RallyTrack,
   ROAD_HALF_WIDTH,
@@ -491,6 +492,40 @@ function buildDistantCoastalHeadlands(isWinter: boolean): THREE.Group {
   return group;
 }
 
+/** Плавный радиальный ореол (без квадратных краёв) для фонаря морского маяка */
+function createLanternGlowTexture(): THREE.CanvasTexture {
+  const size = 128;
+  const c = document.createElement('canvas');
+  c.width = size;
+  c.height = size;
+  const ctx = c.getContext('2d')!;
+  const img = ctx.createImageData(size, size);
+  const d = img.data;
+  const smoothstep = (e0: number, e1: number, x: number) => {
+    const t = Math.max(0, Math.min(1, (x - e0) / (e1 - e0)));
+    return t * t * (3 - 2 * t);
+  };
+  for (let y = 0; y < size; y++) {
+    const ny = (y / (size - 1)) * 2 - 1;
+    for (let x = 0; x < size; x++) {
+      const nx = (x / (size - 1)) * 2 - 1;
+      const r = Math.hypot(nx, ny);
+      const gauss = Math.exp(-r * r * 5.2);
+      const edge = smoothstep(1.0, 0.2, r);
+      const a = Math.max(0, Math.min(1, gauss * edge));
+      const off = (y * size + x) * 4;
+      d[off] = 255;
+      d[off + 1] = 246;
+      d[off + 2] = 216;
+      d[off + 3] = Math.round(a * 255);
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
 /** Собирает все 3D-элементы «Прибрежной трассы»: океан с прибоем, скалы-валуны, эстакады, парапеты, маяки и домики (Bob GLB) */
 export function buildCoastalStructures(
   track: RallyTrack,
@@ -521,7 +556,14 @@ export function buildCoastalStructures(
   group.add(distantCapes);
 
   // 2) ЖИВОЙ 3D-ОКЕАН С ВОЛНАМИ, БИРЮЗОВЫМ МЕЛКОВОДЬЕМ, ПЕНОЙ ПРИБОЯ И СОЛНЕЧНОЙ ДОРОЖКОЙ
+  // Заходит влево под эстакады (-18 м), чтобы под мостом всегда плескались волны без зазоров!
   const oceanLatSteps = [
+    -18.0,
+    -13.5,
+    -9.0,
+    -4.5,
+    0.0,
+    2.6,
     ROAD_HALF_WIDTH + 0.6,
     ROAD_HALF_WIDTH + 3.0,
     ROAD_HALF_WIDTH + 6.0,
@@ -584,9 +626,18 @@ export function buildCoastalStructures(
       oPos[op++] = spZ + rz * lat;
       const tWorldY =
         spY +
-        evalCrossSectionHeight(clampedS, lat, track.season, 'coastal', feat, true, track.headlands);
+        evalCrossSectionHeight(
+          clampedS,
+          lat,
+          track.season,
+          'coastal',
+          feat,
+          true,
+          track.headlands,
+          track.features,
+        );
       oDepth[od] = Math.max(0, SEA_LEVEL_Y - tWorldY);
-      oShore[od] = lat - ROAD_HALF_WIDTH;
+      oShore[od] = Math.max(0, lat - ROAD_HALF_WIDTH);
       od++;
     }
   }
@@ -872,8 +923,8 @@ export function buildCoastalStructures(
     const deckW = ROAD_HALF_WIDTH + 0.92;
     const step = 2.5;
     let row = 0;
-    for (let s = feat.sStart - 2.0; s <= feat.sEnd + 2.01; s += step) {
-      const cs = Math.max(0, Math.min(track.totalLength, Math.min(feat.sEnd + 2.0, s)));
+    for (let s = feat.sStart - 3.5; s <= feat.sEnd + 3.51; s += step) {
+      const cs = Math.max(0, Math.min(track.totalLength, Math.min(feat.sEnd + 3.5, s)));
       const sp = track.sampleAtS(cs);
       const pts: Array<[number, number]> = [
         [-deckW, 0.02],
@@ -1093,13 +1144,22 @@ export function buildCoastalStructures(
     const sp = track.sampleAtS(s);
     const cove = evalCoastalCoveFactor(s);
 
-    // Скальные выходы на левом крутом склоне (вне бухт и эстакад)
-    if (feat?.kind !== 'viaduct' && cove < 0.56) {
+    // Скальные выходы на левом крутом склоне (вне бухт, эстакад и плавных устоев!)
+    if (evalCoastalViaductFactor(s, track.features) <= 0.02 && cove < 0.56) {
       const sx = 1.4 + rng() * 1.2;
       const sy = 2.4 + rng() * 3.0;
       const sz = 2.8 + rng() * 3.2;
       const safeLat = -(ROAD_HALF_WIDTH + 1.15 + sx * 0.9 + rng() * 0.8);
-      const hSurf = evalCrossSectionHeight(s, safeLat, track.season, 'coastal', feat, true, track.headlands);
+      const hSurf = evalCrossSectionHeight(
+        s,
+        safeLat,
+        track.season,
+        'coastal',
+        feat,
+        true,
+        track.headlands,
+        track.features,
+      );
       dummy.position.set(
         sp.pos.x + sp.right.x * safeLat + sp.tangent.x * (rng() - 0.5) * 2.5,
         sp.pos.y + hSurf * 0.62 + sy * 0.1 - 0.35,
@@ -1114,7 +1174,16 @@ export function buildCoastalStructures(
     // Прибрежные камни на пляже и у подножия утёса справа
     if (feat?.kind !== 'viaduct' && rng() < 0.42) {
       const bLat = ROAD_HALF_WIDTH + 6.5 + rng() * 11.5;
-      const bh = evalCrossSectionHeight(s, bLat, track.season, 'coastal', feat, true, track.headlands);
+      const bh = evalCrossSectionHeight(
+        s,
+        bLat,
+        track.season,
+        'coastal',
+        feat,
+        true,
+        track.headlands,
+        track.features,
+      );
       const wy = sp.pos.y + bh;
       if (wy > -1.2 && wy < 3.6) {
         const bs = 0.9 + rng() * 1.8;
@@ -1130,7 +1199,17 @@ export function buildCoastalStructures(
     if (Math.floor(s / 4.5) % 9 === 0 && rng() < 0.68) {
       const stLat = ROAD_HALF_WIDTH + 18 + rng() * 44;
       const tWorldY =
-        sp.pos.y + evalCrossSectionHeight(s, stLat, track.season, 'coastal', feat, true, track.headlands);
+        sp.pos.y +
+        evalCrossSectionHeight(
+          s,
+          stLat,
+          track.season,
+          'coastal',
+          feat,
+          true,
+          track.headlands,
+          track.features,
+        );
       if (tWorldY < 0.2) {
         const rs = 2.6 + rng() * 4.8;
         const ry = 2.8 + rng() * 6.8;
@@ -1149,6 +1228,55 @@ export function buildCoastalStructures(
         foamRingMatrices.push(dummy.matrix.clone());
       }
     }
+  }
+
+  // Формируем 3D скалистые острова далеко в океане под каждый маяк (ДО создания InstancedMesh!)
+  const lhScale = 1.22;
+  const headlandPlacement: Array<{ x: number; y: number; z: number; yaw: number; scale: number }> = [];
+  for (let hi = 0; hi < track.headlands.length; hi++) {
+    const hs = track.headlands[hi];
+    const sp = track.sampleAtS(hs);
+    const lat = ROAD_HALF_WIDTH + 122 + (hi % 3) * 18;
+    const lx = sp.pos.x + sp.right.x * lat;
+    const lz = sp.pos.z + sp.right.z * lat;
+    const ly = SEA_LEVEL_Y + 3.8;
+    headlandPlacement.push({ x: lx, y: ly, z: lz, yaw: -sp.heading, scale: lhScale });
+
+    // Центральный скалистый массив острова (уходит глубоко под воду)
+    dummy.position.set(lx, SEA_LEVEL_Y + 0.55, lz);
+    dummy.rotation.set(0.06, rng() * Math.PI * 2, -0.04);
+    dummy.scale.set(14.5, 6.4, 13.5);
+    dummy.updateMatrix();
+    cragMatricesA.push(dummy.matrix.clone());
+
+    // 4 береговых утёса-рифа по периметру острова
+    for (let ri = 0; ri < 4; ri++) {
+      const ang = (ri / 4) * Math.PI * 2 + rng() * 0.65;
+      const rad = 9.5 + rng() * 4.0;
+      const rx = lx + Math.cos(ang) * rad;
+      const rz = lz + Math.sin(ang) * rad;
+      const rs = 4.5 + rng() * 2.3;
+      dummy.position.set(rx, SEA_LEVEL_Y - 0.15 + rng() * 1.1, rz);
+      dummy.rotation.set((rng() - 0.5) * 0.25, rng() * Math.PI * 2, (rng() - 0.5) * 0.25);
+      dummy.scale.set(rs * (0.9 + rng() * 0.3), rs * (0.58 + rng() * 0.32), rs * (0.85 + rng() * 0.35));
+      dummy.updateMatrix();
+      cragMatricesB.push(dummy.matrix.clone());
+
+      if (ri % 2 === 0) {
+        dummy.position.set(rx, SEA_LEVEL_Y + 0.10, rz);
+        dummy.rotation.set(-Math.PI * 0.5, 0, rng() * Math.PI * 2);
+        dummy.scale.set(rs * 3.1, rs * 3.1, 1);
+        dummy.updateMatrix();
+        foamRingMatrices.push(dummy.matrix.clone());
+      }
+    }
+
+    // Широкое пенное кольцо прибоя вокруг всего острова
+    dummy.position.set(lx, SEA_LEVEL_Y + 0.10, lz);
+    dummy.rotation.set(-Math.PI * 0.5, 0, rng() * Math.PI * 2);
+    dummy.scale.set(34, 34, 1);
+    dummy.updateMatrix();
+    foamRingMatrices.push(dummy.matrix.clone());
   }
 
   const addIM = (geo: THREE.BufferGeometry, mat: THREE.Material, mats: THREE.Matrix4[], cast = true, receive = true) => {
@@ -1189,7 +1317,17 @@ export function buildCoastalStructures(
       const hx = sp.pos.x + sp.right.x * lat + sp.tangent.x * along;
       const hz = sp.pos.z + sp.right.z * lat + sp.tangent.z * along;
       const hy =
-        sp.pos.y + evalCrossSectionHeight(s + along, lat, track.season, 'coastal', null, true, track.headlands);
+        sp.pos.y +
+        evalCrossSectionHeight(
+          s + along,
+          lat,
+          track.season,
+          'coastal',
+          null,
+          true,
+          track.headlands,
+          track.features,
+        );
       // Проверяем, чтобы домики не пересекались друг с другом
       if (houseSlots.some((o) => Math.hypot(o.x - hx, o.z - hz) < 12.0)) continue;
       const variant: 0 | 1 = rng() < 0.52 ? 0 : 1;
@@ -1202,51 +1340,106 @@ export function buildCoastalStructures(
     if (houseSlots.length >= 28) break;
   }
 
-  // Вращающиеся лучи маяков + динамические материалы окон домиков
+  // Вращающиеся мягкие объёмные лучи маяков + гало фонаря + светящиеся окна домиков
   const lighthouseRotors: THREE.Group[] = [];
-  const lighthouseBeamMats: THREE.MeshBasicMaterial[] = [];
+  const lighthouseBeamMats: THREE.ShaderMaterial[] = [];
+  const lighthouseLanternSprites: THREE.Sprite[] = [];
+  const lighthouseLanternMats: THREE.SpriteMaterial[] = [];
+  const lighthouseLanternPositions: THREE.Vector3[] = [];
   const lighthouseCoreMats: THREE.MeshStandardMaterial[] = [];
   const houseWindowMats: THREE.MeshStandardMaterial[] = [];
 
-  // Создаём двойной объёмный световой конус маяка (видно в сумерках, ночью и в тумане!)
-  const beamGeo = new THREE.ConeGeometry(8.5, 92, 16, 1, true);
-  beamGeo.translate(0, -46, 0);
+  const lanternGlowTex = createLanternGlowTexture();
+  disposables.push(lanternGlowTex);
+
+  // Широкий объёмный световой конус маяка с мягким радиальным и дальним затуханием в морской дымке
+  const beamGeo = new THREE.ConeGeometry(17.5, 185, 36, 1, true);
+  beamGeo.translate(0, -92.5, 0);
   beamGeo.rotateX(Math.PI * 0.5);
   disposables.push(beamGeo);
 
-  const buildBeaconRotor = (lx: number, ly: number, lz: number) => {
+  const buildBeaconRotor = (lx: number, ly: number, lz: number, scale: number) => {
+    const lanternY = ly + 14.38 * scale;
     const rotor = new THREE.Group();
-    rotor.position.set(lx, ly + 14.38, lz);
-    const beamMat = new THREE.MeshBasicMaterial({
-      color: 0xffe8a4,
+    rotor.position.set(lx, lanternY, lz);
+    const beamMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uOpacity: { value: 0.0 },
+      },
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      side: THREE.FrontSide,
+      vertexShader: `
+        varying float vAlong;
+        varying vec3 vViewPos;
+        varying vec3 vViewNorm;
+        varying vec3 vAxisView;
+        void main() {
+          vAlong = clamp(position.z / 185.0, 0.0, 1.0);
+          vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+          vViewPos = mvPos.xyz;
+          vViewNorm = normalize(normalMatrix * normal);
+          vAxisView = normalize(mat3(modelViewMatrix) * vec3(0.0, 0.0, 1.0));
+          gl_Position = projectionMatrix * mvPos;
+        }
+      `,
+      fragmentShader: `
+        uniform float uOpacity;
+        varying float vAlong;
+        varying vec3 vViewPos;
+        varying vec3 vViewNorm;
+        varying vec3 vAxisView;
+        void main() {
+          vec3 V = normalize(-vViewPos);
+          // Мягкое затухание к боковым силуэтным краям конуса (ноль резких границ!)
+          float ndv = clamp(abs(dot(normalize(vViewNorm), V)), 0.0, 1.0);
+          float radial = pow(ndv, 3.2);
+          // Плавное продольное растворение луча в морской дымке (ноль круглого среза на конце!)
+          float nearFade = smoothstep(0.004, 0.065, vAlong);
+          float farFade = pow(1.0 - vAlong, 2.75);
+          // Скрываем полый торец конуса, когда луч светит прямо в камеру (в этот момент вспыхивает гало фонаря!)
+          float barrelFade = 1.0 - smoothstep(0.80, 0.96, abs(dot(normalize(vAxisView), V)));
+          float a = radial * nearFade * farFade * barrelFade * uOpacity;
+          vec3 cCore = vec3(1.0, 0.96, 0.84);
+          vec3 cMist = vec3(0.80, 0.89, 1.0);
+          vec3 col = mix(cCore, cMist, smoothstep(0.06, 0.72, vAlong));
+          gl_FragColor = vec4(col * a, a);
+        }
+      `,
+    });
+    const b1 = new THREE.Mesh(beamGeo, beamMat);
+    b1.rotation.x = 0.018;
+    const b2 = new THREE.Mesh(beamGeo, beamMat);
+    b2.rotation.y = Math.PI;
+    b2.rotation.x = 0.018;
+    rotor.add(b1, b2);
+    rotor.rotation.y = rng() * Math.PI * 2;
+    group.add(rotor);
+
+    const haloMat = new THREE.SpriteMaterial({
+      map: lanternGlowTex,
+      color: 0xfff0c8,
       transparent: true,
       opacity: 0.0,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
-      side: THREE.DoubleSide,
     });
-    const b1 = new THREE.Mesh(beamGeo, beamMat);
-    const b2 = new THREE.Mesh(beamGeo, beamMat);
-    b2.rotation.y = Math.PI;
-    rotor.add(b1, b2);
-    rotor.rotation.y = rng() * Math.PI * 2;
-    group.add(rotor);
+    const halo = new THREE.Sprite(haloMat);
+    halo.position.set(lx, lanternY, lz);
+    halo.scale.set(10, 10, 1);
+    group.add(halo);
+
     lighthouseRotors.push(rotor);
     lighthouseBeamMats.push(beamMat);
-    disposables.push(beamMat);
+    lighthouseLanternSprites.push(halo);
+    lighthouseLanternMats.push(haloMat);
+    lighthouseLanternPositions.push(new THREE.Vector3(lx, lanternY, lz));
+    disposables.push(beamMat, haloMat);
   };
 
-  // Предварительно ставим роторы и каменные площадки на мысах
-  const headlandPlacement: Array<{ x: number; y: number; z: number; yaw: number }> = [];
-  for (const hs of track.headlands) {
-    const sp = track.sampleAtS(hs);
-    const lat = ROAD_HALF_WIDTH + 17.5;
-    const hSurf = evalCrossSectionHeight(hs, lat, track.season, 'coastal', null, true, track.headlands);
-    const lx = sp.pos.x + sp.right.x * lat;
-    const lz = sp.pos.z + sp.right.z * lat;
-    const ly = Math.max(SEA_LEVEL_Y + 3.4, sp.pos.y + hSurf - 0.35);
-    headlandPlacement.push({ x: lx, y: ly, z: lz, yaw: -sp.heading });
-    buildBeaconRotor(lx, ly, lz);
+  for (const hp of headlandPlacement) {
+    buildBeaconRotor(hp.x, hp.y, hp.z, hp.scale);
   }
 
   // Асинхронная загрузка Bob .glb моделей (маяк и 2 типа прибрежных домиков)
@@ -1290,6 +1483,7 @@ export function buildCoastalStructures(
       applySnowRoofTint(clone);
       clone.position.set(hp.x, hp.y, hp.z);
       clone.rotation.set(0, hp.yaw, 0);
+      clone.scale.setScalar(hp.scale);
       group.add(clone);
     }
   });
@@ -1337,14 +1531,28 @@ export function buildCoastalStructures(
       // Дальние мысы следуют за позицией машины, сохраняя масштаб береговой линии
       distantCapes.position.set(carPos.x, -4, carPos.z);
 
-      // Вращение лучей маяков (ярко в сумерках, ночью и в густом тумане!)
+      // Спокойное вращение мягких объёмных лучей маяков + вспышка ореола фонаря при проходе луча по камере
       const beaconVis = Math.max(
         THREE.MathUtils.smoothstep(nightFactor, 0.14, 0.65),
         THREE.MathUtils.smoothstep(fogDensity, 0.013, 0.022) * 0.72,
       );
+      const beamOp = beaconVis * (0.095 + THREE.MathUtils.smoothstep(fogDensity, 0.008, 0.022) * 0.075);
       for (let i = 0; i < lighthouseRotors.length; i++) {
-        lighthouseRotors[i].rotation.y += dt * 0.85;
-        lighthouseBeamMats[i].opacity = beaconVis * 0.24;
+        const rotor = lighthouseRotors[i];
+        rotor.rotation.y += dt * 0.65;
+        lighthouseBeamMats[i].uniforms.uOpacity.value = beamOp;
+
+        const lp = lighthouseLanternPositions[i];
+        const dx = carPos.x - lp.x;
+        const dz = carPos.z - lp.z;
+        const dLen = Math.hypot(dx, dz) || 1;
+        const bx = Math.sin(rotor.rotation.y);
+        const bz = Math.cos(rotor.rotation.y);
+        const dotXZ = (bx * dx + bz * dz) / dLen;
+        const flash = Math.pow(Math.max(0, Math.abs(dotXZ)), 12.0);
+        const haloSz = 10.0 + flash * 11.0;
+        lighthouseLanternSprites[i].scale.set(haloSz, haloSz, 1);
+        lighthouseLanternMats[i].opacity = beaconVis * (0.28 + flash * 0.68);
       }
       for (const m of lighthouseCoreMats) {
         m.emissiveIntensity = 0.9 + beaconVis * 5.2;

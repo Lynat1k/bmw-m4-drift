@@ -73,8 +73,77 @@ test('coastal cross-section alternates low sandy coves and high rocky bluffs abo
   const sampleS = track.samples.find((sp) => sp.s > 220 && track.getFeatureAtS(sp.s) === null)?.s ?? 300;
   const sp = track.sampleAtS(sampleS);
   const oceanBedY =
-    sp.pos.y + evalCrossSectionHeight(sampleS, 28, 'autumn', 'coastal', null, true, track.headlands);
+    sp.pos.y +
+    evalCrossSectionHeight(
+      sampleS,
+      28,
+      'autumn',
+      'coastal',
+      null,
+      true,
+      track.headlands,
+      track.features,
+    );
   assert.ok(oceanBedY < SEA_LEVEL_Y, `expected seabed below 0 at lat=+28 m, got ${oceanBedY.toFixed(2)} m`);
+});
+
+test('coastal viaduct transitions smoothly without cliff gaps or vertical tears', () => {
+  const track = new RallyTrack('rally', 201434, 'autumn', 'coastal');
+  const viaduct = track.features.find((f) => f.kind === 'viaduct');
+  assert.ok(viaduct, 'expected coastal viaduct');
+
+  const mid = (viaduct.sStart + viaduct.sEnd) * 0.5;
+  const spMid = track.sampleAtS(mid);
+  const bedCenter =
+    spMid.pos.y +
+    evalCrossSectionHeight(mid, 0, 'autumn', 'coastal', viaduct, true, track.headlands, track.features);
+  const bedLeft6 =
+    spMid.pos.y +
+    evalCrossSectionHeight(mid, -6, 'autumn', 'coastal', viaduct, true, track.headlands, track.features);
+  const cliffBack =
+    spMid.pos.y +
+    evalCrossSectionHeight(
+      mid,
+      -(ROAD_HALF_WIDTH + 28),
+      'autumn',
+      'coastal',
+      viaduct,
+      true,
+      track.headlands,
+      track.features,
+    );
+  assert.ok(bedCenter < -2.5, `expected viaduct seabed at lat=0 below -2.5 m, got ${bedCenter.toFixed(2)}`);
+  assert.ok(bedLeft6 < -2.5, `expected viaduct seabed at lat=-6 below -2.5 m, got ${bedLeft6.toFixed(2)}`);
+  assert.ok(cliffBack >= 16.0, `expected left cliff behind viaduct >= 16 m, got ${cliffBack.toFixed(2)}`);
+
+  const leftLat = -(ROAD_HALF_WIDTH + 4);
+  const rightLat = ROAD_HALF_WIDTH + 4;
+  let prevL: number | null = null;
+  let prevR: number | null = null;
+  for (let s = viaduct.sStart - 24; s <= viaduct.sEnd + 24; s += 2) {
+    const sp = track.sampleAtS(s);
+    const feat = track.getFeatureAtS(s);
+    const yL =
+      sp.pos.y +
+      evalCrossSectionHeight(s, leftLat, 'autumn', 'coastal', feat, true, track.headlands, track.features);
+    const yR =
+      sp.pos.y +
+      evalCrossSectionHeight(s, rightLat, 'autumn', 'coastal', feat, true, track.headlands, track.features);
+    if (prevL !== null) {
+      assert.ok(
+        Math.abs(yL - prevL) < 3.8,
+        `vertical cliff tear on left at s=${s}: dy=${Math.abs(yL - prevL).toFixed(2)} m`,
+      );
+    }
+    if (prevR !== null) {
+      assert.ok(
+        Math.abs(yR - prevR) < 3.8,
+        `vertical drop tear on right at s=${s}: dy=${Math.abs(yR - prevR).toFixed(2)} m`,
+      );
+    }
+    prevL = yL;
+    prevR = yR;
+  }
 });
 
 test('OBB barrier contains car drifting at 35 deg against coastal stone parapet and viaduct rail', () => {
