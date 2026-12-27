@@ -397,6 +397,8 @@ const bmwCar = loadBmwM2Asset(scene, cockpit.materials, () => {
   bmwCar.setSeason(currentSeason);
   bmwCar.setLicensePlate(plateText, plateEnabled);
   cockpit.alignWithBmwGeometry(bmwCar.geoInfo);
+  forceReflectionRefresh = true;
+  updateCarReflections(true);
 });
 carRoot.add(bmwCar.root);
 
@@ -407,6 +409,44 @@ cameraMount.add(camera);
 const physics = new RallyCarPhysics(track);
 const audio = new RallyAudioEngine();
 audio.setSeason(currentSeason);
+
+// === ЖИВЫЕ HDR-ОТРАЖЕНИЯ ОКРУЖЕНИЯ НА КУЗОВЕ И СТЁКЛАХ BMW M4 (CubeCamera + переиспользуемый PMREM) ===
+const carCubeRT = new THREE.WebGLCubeRenderTarget(256, {
+  type: THREE.HalfFloatType,
+  generateMipmaps: true,
+  minFilter: THREE.LinearMipmapLinearFilter,
+});
+const carCubeCamera = new THREE.CubeCamera(0.55, 210, carCubeRT);
+scene.add(carCubeCamera);
+const carPmremGen = new THREE.PMREMGenerator(renderer);
+carPmremGen.compileCubemapShader();
+let carPmremRT: THREE.WebGLRenderTarget | null = null;
+let reflectionFrameCounter = 0;
+let forceReflectionRefresh = true;
+
+function updateCarReflections(force = false): void {
+  if (!force && !forceReflectionRefresh) {
+    reflectionFrameCounter++;
+    if (phase === 'paused' || phase === 'finished') return;
+    const cadence = phase === 'playing' && cameraMode === 'chase' ? 2 : 4;
+    if (reflectionFrameCounter % cadence !== 0) return;
+  }
+
+  const p = physics.state.pos;
+  carCubeCamera.position.set(p.x, p.y + 1.12, p.z);
+  const prevCarVis = carRoot.visible;
+  const prevShadows = renderer.shadowMap.enabled;
+  carRoot.visible = false;
+  renderer.shadowMap.enabled = false;
+  carCubeCamera.update(renderer, scene);
+  renderer.shadowMap.enabled = prevShadows;
+  carRoot.visible = prevCarVis;
+
+  carPmremRT = carPmremGen.fromCubemap(carCubeRT.texture, carPmremRT);
+  renderer.setRenderTarget(null);
+  bmwCar.setDynamicEnvMap(carPmremRT.texture, world.getNightFactor());
+  forceReflectionRefresh = false;
+}
 
 // === DOM ЭЛЕМЕНТЫ ===
 const hudEl = document.getElementById('hud')!;
@@ -562,6 +602,7 @@ function applyTimeOfDay(hour: number): void {
   renderer.toneMappingExposure = THREE.MathUtils.lerp(0.98, 1.12, nf);
   bloomPass.strength = THREE.MathUtils.lerp(0.15, 0.30, nf);
   bloomPass.threshold = THREE.MathUtils.lerp(0.96, 0.86, nf);
+  forceReflectionRefresh = true;
 
   const clk = formatClock(timeOfDayHour);
   const lbl = getTimeOfDayLabel(timeOfDayHour);
@@ -742,6 +783,7 @@ function rebuildRun(mode: GameMode, seed?: number): void {
     bmwCar.updateWheels(0, 0, 0);
     setCameraMode(cameraMode);
   }
+  forceReflectionRefresh = true;
   syncCarTransform();
 }
 
@@ -752,6 +794,7 @@ function setPhase(next: GamePhase): void {
   finishOverlay.classList.toggle('hidden', phase !== 'finished');
   if (phase === 'lobby') {
     setupLobbyShowcase();
+    forceReflectionRefresh = true;
   } else if (phase === 'playing') {
     lobbyPreviewActive = false;
     hudEl.classList.toggle('hidden', hudHidden);
@@ -759,6 +802,7 @@ function setPhase(next: GamePhase): void {
     stereoOverlay.classList.add('hidden');
     bmwCar.updateWheels(0, 0, 0);
     setCameraMode(cameraMode);
+    forceReflectionRefresh = true;
     audio.ensureStarted();
   }
 }
@@ -1723,6 +1767,7 @@ function tick(now: number): void {
     cockpit.renderMirrors(renderer, scene, bmwCar.root);
   }
 
+  updateCarReflections(false);
   composer.render();
 }
 
@@ -1736,6 +1781,8 @@ requestAnimationFrame(tick);
   setLocation: (loc: TrackLocation) => {
     applyLocation(loc, true);
     world.update(physics.state.pos, physics.state.speedMs, 0.016, snowIntensity, physics.state.heading, blizzardIntensity, lightsOn);
+    forceReflectionRefresh = true;
+    updateCarReflections(true);
     composer.render();
   },
   getTrackFeatures: () => ({
@@ -1764,12 +1811,16 @@ requestAnimationFrame(tick);
       pillLightsEl.classList.toggle('on', lightsOn);
       pillLightsEl.textContent = lightsOn ? 'L: Ближний' : 'L: Фары выкл';
     }
+    forceReflectionRefresh = true;
+    updateCarReflections(true);
     composer.render();
     return { s, y: physics.state.pos.y, env, lightsOn };
   },
   setSeason: (season: Season) => {
     applySeason(season, true);
     world.update(physics.state.pos, physics.state.speedMs, 0.016, snowIntensity, physics.state.heading, blizzardIntensity, lightsOn);
+    forceReflectionRefresh = true;
+    updateCarReflections(true);
     composer.render();
   },
   setLicensePlate: (text: string, enabled = true) => {
@@ -1782,6 +1833,8 @@ requestAnimationFrame(tick);
   setTimeOfDay: (hour: number) => {
     applyTimeOfDay(hour);
     world.update(physics.state.pos, physics.state.speedMs, 0.016, snowIntensity, physics.state.heading, blizzardIntensity, lightsOn);
+    forceReflectionRefresh = true;
+    updateCarReflections(true);
     composer.render();
   },
   setBlizzard: (val: number) => {

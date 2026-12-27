@@ -46,6 +46,7 @@ export interface BmwCarAsset {
   ) => void;
   setLicensePlate: (text: string, enabled?: boolean) => void;
   setInteriorMode: (inside: boolean) => void;
+  setDynamicEnvMap: (envMap: THREE.Texture | null, nightFactor?: number) => void;
   updateWheels: (frontSpinRad: number, rearSpinRad: number, frontSteerRad: number) => void;
   updateSteeringWheel: (steerAngle: number, dt: number) => void;
   updateEffects: (
@@ -1400,7 +1401,24 @@ export function loadBmwM2Asset(
 
   const brakeMaterials: THREE.MeshPhysicalMaterial[] = [];
   const frontLightMaterials: THREE.MeshStandardMaterial[] = [];
-  const windowMaterials: THREE.MeshStandardMaterial[] = [];
+  const windowMaterials: Array<THREE.MeshStandardMaterial | THREE.MeshPhysicalMaterial> = [];
+  const dynamicEnvEntries: Array<{
+    mat: THREE.MeshStandardMaterial | THREE.MeshPhysicalMaterial;
+    dayIntensity: number;
+    nightBoost: number;
+  }> = [];
+  let activeDynamicEnvMap: THREE.Texture | null = null;
+  let activeEnvNightFactor = 0;
+
+  const applyDynamicEnvToEntries = () => {
+    for (const entry of dynamicEnvEntries) {
+      const changed = entry.mat.envMap !== activeDynamicEnvMap;
+      entry.mat.envMap = activeDynamicEnvMap;
+      entry.mat.envMapIntensity =
+        entry.dayIntensity * (1.0 + activeEnvNightFactor * entry.nightBoost);
+      if (changed) entry.mat.needsUpdate = true;
+    }
+  };
   let interiorGlassGroup: THREE.Group | null = null;
   let originalWindowMeshes: THREE.Mesh[] = [];
   let wheelRigs: WheelRig[] = [];
@@ -1954,9 +1972,14 @@ export function loadBmwM2Asset(
       }
       for (const mat of windowMaterials) {
         mat.transparent = true;
-        mat.opacity = 0.34;
+        mat.opacity = 0.42;
         mat.depthWrite = false;
       }
+    },
+    setDynamicEnvMap(envMap: THREE.Texture | null, nightFactor = 0) {
+      activeDynamicEnvMap = envMap;
+      activeEnvNightFactor = THREE.MathUtils.clamp(nightFactor, 0, 1);
+      applyDynamicEnvToEntries();
     },
     updateWheels(frontSpinRad: number, rearSpinRad: number, frontSteerRad: number) {
       for (const rig of wheelRigs) {
@@ -2335,6 +2358,7 @@ export function loadBmwM2Asset(
       // Настраиваем материалы, тени и собираем колёса (WHeelsandrims_2)
       const seenMats = new Set<THREE.Material>();
       const bodyPaintCache = new Map<THREE.Material, THREE.MeshPhysicalMaterial>();
+      const windowMatCache = new Map<THREE.Material, THREE.MeshPhysicalMaterial>();
       const wheelMeshes: THREE.Mesh[] = [];
       const bmwBrushedAluMat = createBmwBrushedAluminumMaterial();
       const glassHeadlightMat = new THREE.MeshPhysicalMaterial({
@@ -2348,9 +2372,10 @@ export function loadBmwM2Asset(
         clearcoat: 1.0,
         clearcoatRoughness: 0.025,
         reflectivity: 1.0,
-        envMapIntensity: 2.25,
+        envMapIntensity: 1.75,
         depthWrite: false,
       });
+      dynamicEnvEntries.push({ mat: glassHeadlightMat, dayIntensity: 1.75, nightBoost: 0.55 });
 
       // Настоящий многослойный материал прозрачно-глянцевого тёмно-бордового поликарбоната/стекла задних фонарей BMW M4!
       // Когда не горят — глубокий тёмно-бордовый цвет с зеркальным Френелем и просвечивающимися микро-призмами отражателя;
@@ -2388,9 +2413,10 @@ export function loadBmwM2Asset(
         clearcoatNormalScale: new THREE.Vector2(0.0, 0.0),
         bumpMap: tailPrismBump,
         bumpScale: 0.0038, // лёгкая оптическая фактура внутренних микро-призм ПОД идеально гладким верхним лаком clearcoat!
-        envMapIntensity: 1.95,
+        envMapIntensity: 1.55,
       });
       brakeMaterials.push(rubyGlassTailMat);
+      dynamicEnvEntries.push({ mat: rubyGlassTailMat, dayIntensity: 1.55, nightBoost: 0.45 });
 
       wrapper.traverse((obj) => {
         if (obj instanceof THREE.Mesh) {
@@ -2428,47 +2454,67 @@ export function loadBmwM2Asset(
               obj.material = rubyGlassTailMat;
               continue;
             }
-            // Кузовное ЛКП BMW M4 (body + livery) переводим на двухслойный металлик с глянцем clearcoat!
+            // Кузовное ЛКП BMW M4 (body + livery) переводим на двухслойный металлик с живыми HDR-отражениями и глянцем clearcoat!
             if (mName.includes('body') || mName.includes('livery')) {
               let paintMat = bodyPaintCache.get(mat);
               if (!paintMat) {
                 const isLivery = mName.includes('livery');
+                const dayInt = isLivery ? 1.20 : 1.38;
                 paintMat = new THREE.MeshPhysicalMaterial({
                   name: mat.name,
                   color: mat.color.clone(),
                   map: mat.map,
                   normalMap: mat.normalMap,
-                  metalness: isLivery ? 0.62 : 0.78,
-                  roughness: isLivery ? 0.23 : 0.20,
+                  metalness: isLivery ? 0.68 : 0.84,
+                  roughness: isLivery ? 0.18 : 0.15,
                   clearcoat: 1.0,
-                  clearcoatRoughness: isLivery ? 0.065 : 0.055,
-                  ior: 1.52,
+                  clearcoatRoughness: isLivery ? 0.045 : 0.032,
+                  ior: 1.54,
                   reflectivity: 1.0,
-                  envMapIntensity: isLivery ? 1.65 : 1.85,
+                  envMapIntensity: dayInt,
                   shadowSide: THREE.DoubleSide,
                 });
                 bodyPaintCache.set(mat, paintMat);
+                dynamicEnvEntries.push({ mat: paintMat, dayIntensity: dayInt, nightBoost: 0.65 });
               }
               obj.material = paintMat;
+              continue;
+            }
+
+            // Внешние стёкла BMW M4: физический тонированный MeshPhysicalMaterial с зеркальным Френелем и живыми отражениями!
+            if (mName.includes('window')) {
+              // ВАЖНО: стёкла НЕ должны отбрасывать глухую тень, иначе солнце не попадёт внутрь салона!
+              obj.castShadow = false;
+              obj.receiveShadow = false;
+              let glassMat = windowMatCache.get(mat);
+              if (!glassMat) {
+                glassMat = new THREE.MeshPhysicalMaterial({
+                  name: mat.name, // сохраняем имя для buildNativeGlassAndMirrors
+                  color: new THREE.Color(0x060a10),
+                  transparent: true,
+                  opacity: 0.42,
+                  roughness: 0.048,
+                  metalness: 0.06,
+                  ior: 1.56,
+                  reflectivity: 1.0,
+                  clearcoat: 1.0,
+                  clearcoatRoughness: 0.03,
+                  envMapIntensity: 2.15,
+                  side: THREE.DoubleSide,
+                  depthWrite: false,
+                });
+                windowMatCache.set(mat, glassMat);
+                windowMaterials.push(glassMat);
+                dynamicEnvEntries.push({ mat: glassMat, dayIntensity: 2.15, nightBoost: 0.80 });
+              }
+              obj.material = glassMat;
               continue;
             }
 
             if (seenMats.has(mat)) continue;
             seenMats.add(mat);
 
-            if (mName.includes('window')) {
-              // ВАЖНО: стёкла НЕ должны отбрасывать глухую тень, иначе солнце не попадёт внутрь салона!
-              obj.castShadow = false;
-              obj.receiveShadow = false;
-              windowMaterials.push(mat);
-              mat.transparent = true;
-              mat.opacity = 0.25;
-              mat.roughness = 0.16;
-              mat.metalness = 0.12;
-              mat.envMapIntensity = 1.3;
-              mat.side = THREE.DoubleSide;
-              mat.depthWrite = false;
-            } else if (mName === 'meshesled111mtl' || mName === 'mesheslight51mtl') {
+            if (mName === 'meshesled111mtl' || mName === 'mesheslight51mtl') {
               frontLightMaterials.push(mat);
               mat.emissive = new THREE.Color(0xfff4df);
               mat.emissiveIntensity = 1.6;
@@ -2493,10 +2539,11 @@ export function loadBmwM2Asset(
               mat.bumpScale = 0.004;
               mat.roughness = 0.92;
               mat.metalness = 0.91;
-              mat.envMapIntensity = 1.22;
+              mat.envMapIntensity = 1.30;
               mat.side = THREE.DoubleSide;
               mat.shadowSide = THREE.DoubleSide;
               mat.needsUpdate = true;
+              dynamicEnvEntries.push({ mat, dayIntensity: 1.30, nightBoost: 0.45 });
             } else if (mName.includes('white41')) {
               // Светлая алькантара / спортивная ткань Silverstone (боковая поддержка кресел и вставки)
               mat.color = new THREE.Color(0x4b545f);
@@ -2707,6 +2754,7 @@ export function loadBmwM2Asset(
       asset.ready = true;
       asset.setLights(false);
       asset.setBraking(false);
+      if (activeDynamicEnvMap) applyDynamicEnvToEntries();
       onLoaded?.();
     },
     undefined,
