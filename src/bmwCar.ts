@@ -47,6 +47,7 @@ export interface BmwCarAsset {
   setLicensePlate: (text: string, enabled?: boolean) => void;
   setInteriorMode: (inside: boolean) => void;
   setDynamicEnvMap: (envMap: THREE.Texture | null, nightFactor?: number) => void;
+  setReflectionCaptureMode: (capturing: boolean) => void;
   updateWheels: (frontSpinRad: number, rearSpinRad: number, frontSteerRad: number) => void;
   updateSteeringWheel: (steerAngle: number, dt: number) => void;
   updateEffects: (
@@ -1981,6 +1982,26 @@ export function loadBmwM2Asset(
       activeEnvNightFactor = THREE.MathUtils.clamp(nightFactor, 0, 1);
       applyDynamicEnvToEntries();
     },
+    setReflectionCaptureMode: (() => {
+      let saved: { flakes: boolean; mist: boolean; sparks: boolean } | null = null;
+      return (capturing: boolean) => {
+        if (capturing) {
+          saved = {
+            flakes: flakePoints.visible,
+            mist: mistPoints.visible,
+            sparks: sparkPoints.visible,
+          };
+          flakePoints.visible = false;
+          mistPoints.visible = false;
+          sparkPoints.visible = false;
+        } else if (saved) {
+          flakePoints.visible = saved.flakes;
+          mistPoints.visible = saved.mist;
+          sparkPoints.visible = saved.sparks;
+          saved = null;
+        }
+      };
+    })(),
     updateWheels(frontSpinRad: number, rearSpinRad: number, frontSteerRad: number) {
       for (const rig of wheelRigs) {
         if (rig.isFront) {

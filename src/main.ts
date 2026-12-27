@@ -438,7 +438,11 @@ function updateCarReflections(force = false): void {
   const prevShadows = renderer.shadowMap.enabled;
   carRoot.visible = false;
   renderer.shadowMap.enabled = false;
+  world.setReflectionCaptureMode(true);
+  bmwCar.setReflectionCaptureMode(true);
   carCubeCamera.update(renderer, scene);
+  world.setReflectionCaptureMode(false);
+  bmwCar.setReflectionCaptureMode(false);
   renderer.shadowMap.enabled = prevShadows;
   carRoot.visible = prevCarVis;
 

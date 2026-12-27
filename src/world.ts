@@ -39,6 +39,7 @@ export interface FogWorld {
   skyMesh: THREE.Mesh;
   sunLight: THREE.DirectionalLight;
   setShadowFocus: (cockpitMode: boolean) => void;
+  setReflectionCaptureMode: (capturing: boolean) => void;
   setTimeOfDay: (hour: number) => void;
   getSunDir: () => THREE.Vector3;
   getNightFactor: () => number;
@@ -4997,6 +4998,38 @@ export function buildFogWorld(scene: THREE.Scene, track: RallyTrack): FogWorld {
       driftMat.uniforms.uFogDensity.value = density;
       volumeUniforms.uFogDensity.value = density;
     },
+    setReflectionCaptureMode: (() => {
+      let saved: {
+        snow: boolean;
+        bokeh: boolean;
+        drift: boolean;
+        vol: boolean;
+        rain: boolean;
+      } | null = null;
+      return (capturing: boolean) => {
+        if (capturing) {
+          saved = {
+            snow: snowPoints.visible,
+            bokeh: nearBokehPoints.visible,
+            drift: driftingSnowPoints.visible,
+            vol: blizzardVolumeGroup.visible,
+            rain: autumnRain?.mesh.visible ?? false,
+          };
+          snowPoints.visible = false;
+          nearBokehPoints.visible = false;
+          driftingSnowPoints.visible = false;
+          blizzardVolumeGroup.visible = false;
+          if (autumnRain) autumnRain.mesh.visible = false;
+        } else if (saved) {
+          snowPoints.visible = saved.snow;
+          nearBokehPoints.visible = saved.bokeh;
+          driftingSnowPoints.visible = saved.drift;
+          blizzardVolumeGroup.visible = saved.vol;
+          if (autumnRain) autumnRain.mesh.visible = saved.rain;
+          saved = null;
+        }
+      };
+    })(),
     dispose() {
       tireTracks.dispose();
       snowDeform.dispose();
