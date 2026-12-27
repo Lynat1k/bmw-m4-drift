@@ -2454,28 +2454,28 @@ export function loadBmwM2Asset(
               obj.material = rubyGlassTailMat;
               continue;
             }
-            // Кузовное ЛКП BMW M4 (body + livery) переводим на двухслойный металлик с живыми HDR-отражениями и глянцем clearcoat!
+            // Кузовное ЛКП BMW M4 (body + livery): благородный автомобильный металлик — отражения заметно мягче и слабее стёкол!
             if (mName.includes('body') || mName.includes('livery')) {
               let paintMat = bodyPaintCache.get(mat);
               if (!paintMat) {
                 const isLivery = mName.includes('livery');
-                const dayInt = isLivery ? 1.20 : 1.38;
+                const dayInt = isLivery ? 0.68 : 0.78;
                 paintMat = new THREE.MeshPhysicalMaterial({
                   name: mat.name,
                   color: mat.color.clone(),
                   map: mat.map,
                   normalMap: mat.normalMap,
-                  metalness: isLivery ? 0.68 : 0.84,
-                  roughness: isLivery ? 0.18 : 0.15,
-                  clearcoat: 1.0,
-                  clearcoatRoughness: isLivery ? 0.045 : 0.032,
+                  metalness: isLivery ? 0.42 : 0.52,
+                  roughness: isLivery ? 0.34 : 0.30,
+                  clearcoat: 0.72,
+                  clearcoatRoughness: isLivery ? 0.12 : 0.10,
                   ior: 1.54,
                   reflectivity: 1.0,
                   envMapIntensity: dayInt,
                   shadowSide: THREE.DoubleSide,
                 });
                 bodyPaintCache.set(mat, paintMat);
-                dynamicEnvEntries.push({ mat: paintMat, dayIntensity: dayInt, nightBoost: 0.65 });
+                dynamicEnvEntries.push({ mat: paintMat, dayIntensity: dayInt, nightBoost: 0.38 });
               }
               obj.material = paintMat;
               continue;
@@ -2493,19 +2493,19 @@ export function loadBmwM2Asset(
                   color: new THREE.Color(0x060a10),
                   transparent: true,
                   opacity: 0.42,
-                  roughness: 0.048,
+                  roughness: 0.045,
                   metalness: 0.06,
                   ior: 1.56,
                   reflectivity: 1.0,
                   clearcoat: 1.0,
-                  clearcoatRoughness: 0.03,
-                  envMapIntensity: 2.15,
+                  clearcoatRoughness: 0.025,
+                  envMapIntensity: 2.25,
                   side: THREE.DoubleSide,
                   depthWrite: false,
                 });
                 windowMatCache.set(mat, glassMat);
                 windowMaterials.push(glassMat);
-                dynamicEnvEntries.push({ mat: glassMat, dayIntensity: 2.15, nightBoost: 0.80 });
+                dynamicEnvEntries.push({ mat: glassMat, dayIntensity: 2.25, nightBoost: 0.85 });
               }
               obj.material = glassMat;
               continue;
